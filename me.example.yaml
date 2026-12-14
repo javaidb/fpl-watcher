@@ -1,0 +1,12 @@
+# Copy to me.yaml (gitignored). On the Pi: /etc/fpl-watcher/me.yaml.
+# Your team id is the number in fantasy.premierleague.com/entry/<id>/event/<gw>
+entry_id: 1234567
+
+# Optional. Classic leagues to report on; if omitted, every classic league you're in
+# (except the big public ones, like Overall or your country) is used.
+leagues:
+  - id: 314
+    label: Work league                   # optional display name
+
+# Optional. Other managers' team ids to compare squads against.
+rivals: []

@@ -1,0 +1,18 @@
+# fpl-watcher settings. On the Pi this lives at /etc/fpl-watcher/config.yaml.
+# Nothing personal goes here: your team id, leagues and rivals live in me.yaml
+# (see me.example.yaml), which is never committed.
+
+paths:
+  data_dir: data                         # snapshots/ and the API cache (on the Pi: /var/lib/fpl-watcher)
+  log_dir: logs                          # fpl-watcher.log, rotated at 1 MB, 5 kept
+  profile: me.yaml                       # the personal file; relative to this config file
+
+api:
+  base_url: https://fantasy.premierleague.com/api/
+  timeout: 30
+  max_requests_per_second: 1             # be polite: the API is unofficial
+  cache_minutes: 30                      # bootstrap-static and fixtures are reused this long
+
+compile:
+  horizon_gws: 5                         # how many gameweeks ahead fixtures and FDR cover
+  league_top_n: 5                        # league leaders kept in the snapshot

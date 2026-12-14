@@ -106,6 +106,7 @@ class FakeClient:
     def entry(self, eid): return self.raw["entry"] if eid == 111 else self.raw["rivals"][eid]["entry"]
     def history(self, eid): return self.raw["history"]
     def league_standings(self, lid): return self.raw["leagues"][lid]
+    def transfers(self, eid): return self.raw.get("my_transfers", [])
 
     def picks(self, eid, gw):
         self.calls.append((eid, gw))

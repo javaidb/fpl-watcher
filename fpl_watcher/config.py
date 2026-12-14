@@ -23,6 +23,28 @@ class ConfigError(Exception):
 
 
 @dataclass
+class SuggestSettings:
+    """Knobs for projections, lineup and transfer advice (config.yaml `suggest:`)."""
+    # Per-appearance points: a blend of these (weights are normalised over what's available)
+    weight_form: float = 0.25             # last 30 days: responsive but noisy
+    weight_ppg: float = 0.40              # season average
+    weight_xg: float = 0.35               # underlying numbers (xG, xA, xGC, saves, bonus)
+    ep_next_weight: float = 0.2           # next GW blended with FPL's ep_next (which mostly tracks form)
+    fdr_multipliers: dict[int, float] = field(
+        default_factory=lambda: {1: 1.25, 2: 1.12, 3: 1.0, 4: 0.87, 5: 0.75})
+    home: float = 1.05
+    away: float = 0.95
+    recovery_per_gw: float = 0.25         # an injured player's chance rises this much per GW after the next
+    decay: float = 0.85                   # GW i of the horizon counts decay^i
+    bench_weight: float = 0.1             # bench points' share in a squad's value
+    hit_cost: float = 4.0
+    ft_value: float = 1.5                 # what a free transfer carried to next week is worth, in points
+    max_transfers: int = 3
+    candidates_per_position: int = 15
+    min_chance_in: int = 50               # don't suggest buying players below this chance next GW
+
+
+@dataclass
 class Config:
     data_dir: Path = Path("data")
     log_dir: Path = Path("logs")
@@ -35,6 +57,8 @@ class Config:
 
     horizon_gws: int = 5
     league_top_n: int = 5
+
+    suggest: SuggestSettings = field(default_factory=SuggestSettings)
 
     @property
     def snapshot_dir(self) -> Path:
@@ -95,7 +119,28 @@ def load_config(path: str | None = None) -> Config:
     cfg.league_top_n = int(comp.get("league_top_n", cfg.league_top_n))
     if cfg.horizon_gws < 1:
         raise ConfigError("compile.horizon_gws must be at least 1")
+    cfg.suggest = parse_suggest(raw.get("suggest") or {})
     return cfg
+
+
+def parse_suggest(raw: dict) -> SuggestSettings:
+    s = SuggestSettings()
+    for key, value in raw.items():
+        if not hasattr(s, key):
+            raise ConfigError(f"unknown setting suggest.{key}")
+        if key == "fdr_multipliers":
+            try:
+                value = {**s.fdr_multipliers, **{int(k): float(v) for k, v in (value or {}).items()}}
+            except (TypeError, ValueError, AttributeError):
+                raise ConfigError("suggest.fdr_multipliers wants {difficulty: multiplier}") from None
+        else:
+            current = getattr(s, key)
+            try:
+                value = type(current)(value)
+            except (TypeError, ValueError):
+                raise ConfigError(f"suggest.{key} must be a {type(current).__name__}, got {value!r}") from None
+        setattr(s, key, value)
+    return s
 
 
 def _int(value, what: str) -> int:

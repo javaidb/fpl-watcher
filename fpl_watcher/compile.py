@@ -60,8 +60,13 @@ def gather(client: FplClient, profile: Profile, gw: int | None = None, refresh: 
         "picks_gw": None,
         "rivals": {},
         "leagues": {},
+        "my_transfers": [],
     }
     raw["picks"], raw["picks_gw"] = _squad_picks(client, profile.entry_id, target, raw["entry"])
+    try:
+        raw["my_transfers"] = client.transfers(profile.entry_id)    # for selling prices
+    except FplError as e:
+        log.warning("transfer history: %s (selling prices will assume the start price)", e)
 
     for league_id in league_ids(profile, raw["entry"]):
         try:

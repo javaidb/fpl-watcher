@@ -13,6 +13,7 @@ from .api import FplClient, FplError
 from .compile import CompileError, build_snapshot, gather
 from .config import ConfigError, load_config, load_profile
 from .report import render
+from .suggest import suggest
 
 log = logging.getLogger("fpl_watcher")
 
@@ -63,6 +64,8 @@ def cmd_compile(cfg, args) -> int:
                        cache_dir=cfg.cache_dir, cache_minutes=cfg.cache_minutes)
     raw = gather(client, profile, gw=args.gw, refresh=args.refresh)
     snap = build_snapshot(raw, profile, horizon=cfg.horizon_gws, top_n=cfg.league_top_n)
+    if not args.no_suggest:
+        snap["suggestions"] = suggest(raw, snap, cfg.suggest)
     log.info("GW%s compiled with %d requests", snap["meta"]["gameweek"], client.requests_made)
     if not args.no_save:
         path = save_snapshot(cfg, snap)
@@ -101,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--json", action="store_true", help="print the snapshot JSON instead of the summary")
     c.add_argument("--no-save", action="store_true", help="don't write data/snapshots/gwNN.json")
     c.add_argument("--refresh", action="store_true", help="ignore the cached bootstrap and fixtures")
+    c.add_argument("--no-suggest", action="store_true", help="compile the data only, no suggestions")
     c.set_defaults(func=cmd_compile)
 
     s = sub.add_parser("show", help="print a saved snapshot (default: the latest)")

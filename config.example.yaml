@@ -16,3 +16,22 @@ api:
 compile:
   horizon_gws: 5                         # how many gameweeks ahead fixtures and FDR cover
   league_top_n: 5                        # league leaders kept in the snapshot
+
+suggest:                                 # transfer, lineup and captain advice (all optional)
+  # Points per appearance: a blend of form (last 30 days), points per game, and underlying
+  # numbers (xG, xA, clean-sheet chance from xGC, keeper saves, bonus per start)
+  weight_form: 0.25
+  weight_ppg: 0.40
+  weight_xg: 0.35
+  ep_next_weight: 0.2                    # next GW blended with FPL's own ep_next
+  fdr_multipliers: {1: 1.25, 2: 1.12, 3: 1.0, 4: 0.87, 5: 0.75}
+  home: 1.05
+  away: 0.95
+  recovery_per_gw: 0.25                  # an injured player's chance rises this much per GW after the next
+  decay: 0.85                            # GW i of the horizon counts decay^i
+  bench_weight: 0.1                      # bench points' share of a squad's value
+  hit_cost: 4
+  ft_value: 1.5                          # a free transfer carried to next week, in points
+  max_transfers: 3                       # 1 and 2 searched exhaustively, more greedily
+  candidates_per_position: 15            # best players per position considered as buys
+  min_chance_in: 50                      # never suggest buying a player below this chance

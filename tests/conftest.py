@@ -15,7 +15,9 @@ def element(eid, team, etype=3, cost=55, status="a", chance=None, ep="4.0", news
             "status": status, "chance_of_playing_next_round": chance, "news": news, "form": "3.5",
             "ep_next": ep, "points_per_game": "4.1", "total_points": 40, "minutes": 900,
             "selected_by_percent": "12.3", "expected_goals": "1.20", "expected_assists": "0.80",
-            "transfers_in_event": 0, "transfers_out_event": 0}
+            "transfers_in_event": 0, "transfers_out_event": 0, "starts": 4, "bonus": 2,
+            "cost_change_start": 2, "expected_goals_per_90": "0.30", "expected_assists_per_90": "0.20",
+            "expected_goals_conceded_per_90": "1.20", "saves_per_90": "0.0"}
 
 
 def fixture(gw, h, a, fh, fa, ko="2026-12-20T15:00:00Z"):
@@ -70,7 +72,9 @@ def raw():
                 {"name": "bboost", "number": 1, "start_event": 1, "stop_event": 19},
                 {"name": "wildcard", "number": 1, "start_event": 20, "stop_event": 38},
             ]}
-    return {"bootstrap": boot, "fixtures": fixtures, "target_gw": 5, "entry": entry, "history": history,
+    fixtures += [{**fixture(g, 1 + (g % 2), 3 + (g % 2), 3, 3), "finished": True} for g in (1, 2, 3, 4)]
+    my_transfers = [{"element_in": 5, "element_in_cost": 50, "element_out": 16, "event": 2, "time": "x"}]
+    return {"my_transfers": my_transfers, "bootstrap": boot, "fixtures": fixtures, "target_gw": 5, "entry": entry, "history": history,
             "picks": picks, "picks_gw": 4, "leagues": {900: standings},
             "rivals": {222: {"entry": {"name": "Leader", "summary_overall_points": 240, "summary_overall_rank": 5000,
                                        "last_deadline_bank": 3},

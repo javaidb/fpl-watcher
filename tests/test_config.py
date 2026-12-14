@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from fpl_watcher.config import ConfigError, Config, load_config, load_profile, parse_profile
@@ -41,3 +43,17 @@ def test_load_config_and_profile_paths(tmp_path, monkeypatch):
 def test_load_config_missing_explicit(tmp_path):
     with pytest.raises(ConfigError):
         load_config(str(tmp_path / "nope.yaml"))
+
+
+def test_suggest_settings(tmp_path):
+    (tmp_path / "c.yaml").write_text("suggest: {max_transfers: 2, fdr_multipliers: {5: 0.5}}\n", encoding="utf-8")
+    s = load_config(str(tmp_path / "c.yaml")).suggest
+    assert s.max_transfers == 2 and s.fdr_multipliers[5] == 0.5 and s.fdr_multipliers[1] == 1.25
+    (tmp_path / "bad.yaml").write_text("suggest: {nope: 1}\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="suggest.nope"):
+        load_config(str(tmp_path / "bad.yaml"))
+
+
+def test_example_config_loads():
+    cfg = load_config(str(Path(__file__).resolve().parents[1] / "config.example.yaml"))
+    assert cfg.suggest.max_transfers == 3 and cfg.horizon_gws == 5

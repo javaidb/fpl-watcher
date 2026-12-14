@@ -1,9 +1,12 @@
 """Expected points per player per gameweek: a simple, explainable heuristic.
 
-per appearance  = blend of form, points per game and an xG/xA estimate
-per fixture     = per appearance x minutes factor x availability x fixture multiplier
-                  (ratings: from the team model's expected goals and clean-sheet chance;
-                   fdr: FPL's difficulty and home/away)
+per appearance  = blend of form, points per game and an xG/xA estimate; form and points per game
+                  are pulled toward the position's average while the sample is small
+per fixture     = (per appearance + fixture adjustment) x minutes factor x availability
+                  ratings: the adjustment follows FPL scoring: the player's goal/assist points
+                  scale with his team's expected goals, plus clean-sheet points x the change in
+                  clean-sheet chance, minus the goals-conceded penalty, all against an average
+                  fixture. fdr: a multiplier from FPL's difficulty and home/away instead.
 per gameweek    = sum over that GW's fixtures (blank 0, double twice); the next GW is then
                   blended with FPL's own ep_next
 horizon value   = sum of decay^i x GW i
@@ -51,32 +54,59 @@ def team_schedule(fixtures: list[dict], gws: list[int], model: TeamModel | None 
             f = {"fdr": fdr or 3, "home": home}
             if model is not None:
                 v = fixture_view(model, team, opp, home)
-                f.update(lam=v["xg_for"], cs=v["cs"])
+                f.update(lam=v["xg_for"], lam_against=v["xg_against"], cs=v["cs"])
             out.setdefault(team, {}).setdefault(g, []).append(f)
     return out
 
 
 @dataclass
 class Norms:
-    """League averages the ratings multipliers are relative to."""
+    """The average fixture: expected goals for and against, and clean-sheet chance."""
     lam: float
     cs: float
+    lam_against: float | None = None
 
 
-def fixture_multiplier(fx: dict, pos: str, s: SuggestSettings, norms: Norms | None) -> float:
-    if s.fixture_model == "ratings" and norms is not None and "lam" in fx:
-        a, c = s.attack_share.get(pos, 0.5), s.cs_share.get(pos, 0.0)
-        return a * fx["lam"] / norms.lam + c * fx["cs"] / norms.cs + (1 - a - c)
+def attack_rate(el: dict, pos: str) -> float:
+    """Goal and assist points per 90 from xG and xA: the part of a player's score that follows
+    how many goals his team is expected to score."""
+    return GOAL_POINTS[pos] * (_f(el.get("expected_goals_per_90")) or 0) + 3 * (_f(el.get("expected_assists_per_90")) or 0)
+
+
+def fixture_adjustment(fx: dict, el: dict, pos: str, s: SuggestSettings, norms: Norms) -> float:
+    """Points per appearance this fixture adds or takes away against an average one (ratings)."""
+    attack = attack_rate(el, pos) * (fx["lam"] / norms.lam - 1)
+    clean_sheet = CLEAN_SHEET_POINTS[pos] * (fx["cs"] - norms.cs)
+    conceded = 0.0
+    if pos in ("GKP", "DEF") and norms.lam_against is not None:
+        conceded = -0.5 * (fx["lam_against"] - norms.lam_against)      # -1 per 2 goals conceded
+    return s.fixture_strength * (attack + clean_sheet + conceded)
+
+
+def fixture_multiplier(fx: dict, pos: str, s: SuggestSettings, norms: Norms | None = None) -> float:
+    """The fdr model's multiplier (FPL difficulty and home/away)."""
     return s.fdr_multipliers.get(fx["fdr"], 1.0) * (s.home if fx["home"] else s.away)
 
 
 def league_norms(schedule: dict[int, dict[int, list[dict]]], model: TeamModel) -> Norms:
-    """Average expected goals and clean-sheet chance over the horizon's fixtures, so that an
-    average fixture has a multiplier of 1."""
+    """The average fixture over the horizon, so an average fixture adjusts nothing."""
     fxs = [f for by_gw in schedule.values() for fs in by_gw.values() for f in fs if "lam" in f]
     if not fxs:
-        return Norms(lam=model.mu, cs=math.exp(-model.mu))
-    return Norms(lam=sum(f["lam"] for f in fxs) / len(fxs), cs=sum(f["cs"] for f in fxs) / len(fxs))
+        return Norms(lam=model.mu, cs=math.exp(-model.mu), lam_against=model.mu)
+    n = len(fxs)
+    return Norms(lam=sum(f["lam"] for f in fxs) / n, cs=sum(f["cs"] for f in fxs) / n,
+                 lam_against=sum(f["lam_against"] for f in fxs) / n)
+
+
+def position_priors(elements: list[dict]) -> dict[str, dict[str, float]]:
+    """Average points per game and form by position, among regular players (5+ starts)."""
+    acc: dict[str, list[tuple[float, float]]] = {}
+    for el in elements:
+        pos = POSITIONS.get(el.get("element_type"))
+        if pos and (el.get("starts") or 0) >= 5:
+            acc.setdefault(pos, []).append((_f(el.get("points_per_game")) or 0.0, _f(el.get("form")) or 0.0))
+    return {pos: {"ppg": sum(a for a, _ in v) / len(v), "form": sum(b for _, b in v) / len(v)}
+            for pos, v in acc.items() if v}
 
 
 def xg_points(el: dict, pos: str) -> float | None:
@@ -97,8 +127,19 @@ def xg_points(el: dict, pos: str) -> float | None:
     return pts
 
 
-def per_appearance(el: dict, pos: str, s: SuggestSettings) -> float:
-    parts = [(s.weight_form, _f(el.get("form"))), (s.weight_ppg, _f(el.get("points_per_game"))),
+def shrink(value: float | None, n: float, prior: float | None, k: float) -> float | None:
+    """value measured over n matches, pulled toward prior as if k more matches were at the prior."""
+    if value is None or prior is None or k <= 0:
+        return value
+    return (value * n + prior * k) / (n + k)
+
+
+def per_appearance(el: dict, pos: str, s: SuggestSettings, priors: dict | None = None) -> float:
+    games = (el.get("minutes") or 0) / 90
+    prior = (priors or {}).get(pos, {})
+    form = shrink(_f(el.get("form")), min(games, 4), prior.get("form"), s.shrink_form)
+    ppg = shrink(_f(el.get("points_per_game")), games, prior.get("ppg"), s.shrink_ppg)
+    parts = [(s.weight_form, form), (s.weight_ppg, ppg),
              (s.weight_xg, xg_points(el, pos) if (el.get("minutes") or 0) >= 90 else None)]
     parts = [(w, v) for w, v in parts if v is not None and w > 0]
     total_w = sum(w for w, _ in parts)
@@ -123,15 +164,22 @@ def availability(el: dict, offset: int, s: SuggestSettings) -> float:
 
 
 def project_player(el: dict, schedule: dict[int, list], gws: list[int], team_played: int,
-                   s: SuggestSettings, norms: Norms | None = None) -> dict:
+                   s: SuggestSettings, norms: Norms | None = None, priors: dict | None = None) -> dict:
     pos = POSITIONS.get(el["element_type"])
     if pos is None:
         return {"by_gw": {g: 0.0 for g in gws}, "horizon_value": 0.0}
-    base = per_appearance(el, pos, s) * minutes_factor(el, team_played)
+    app = per_appearance(el, pos, s, priors)
+    mins = minutes_factor(el, team_played)
+
+    def fixture_points(fx: dict) -> float:
+        if s.fixture_model == "ratings" and norms is not None and "lam" in fx:
+            return max(0.0, app + fixture_adjustment(fx, el, pos, s, norms)) * mins
+        return app * mins * fixture_multiplier(fx, pos, s)
+
     by_gw = {}
     for i, g in enumerate(gws):
         avail = availability(el, i, s)
-        pts = sum(base * avail * fixture_multiplier(fx, pos, s, norms) for fx in schedule.get(g, []))
+        pts = sum(fixture_points(fx) * avail for fx in schedule.get(g, []))
         if i == 0 and s.ep_next_weight > 0:
             ep = _f(el.get("ep_next"))
             if ep is not None:
@@ -147,5 +195,6 @@ def project_all(elements: list[dict], fixtures: list[dict], gws: list[int], s: S
     played = team_matches_played(fixtures)
     sched = team_schedule(fixtures, gws, use)
     norms = league_norms(sched, use) if use else None
-    return {el["id"]: project_player(el, sched.get(el["team"], {}), gws, played.get(el["team"], 0), s, norms)
+    priors = position_priors(elements)
+    return {el["id"]: project_player(el, sched.get(el["team"], {}), gws, played.get(el["team"], 0), s, norms, priors)
             for el in elements}

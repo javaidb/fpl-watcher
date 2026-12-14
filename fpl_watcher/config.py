@@ -26,20 +26,20 @@ class ConfigError(Exception):
 class SuggestSettings:
     """Knobs for projections, lineup and transfer advice (config.yaml `suggest:`)."""
     # Per-appearance points: a blend of these (weights are normalised over what's available)
-    weight_form: float = 0.25             # last 30 days: responsive but noisy
-    weight_ppg: float = 0.40              # season average
-    weight_xg: float = 0.35               # underlying numbers (xG, xA, xGC, saves, bonus)
+    # Tuned by backtest (GW2-10, checked on GW11-15): underlying numbers predict best
+    weight_form: float = 0.3              # last 30 days: responsive but noisy
+    weight_ppg: float = 0.2               # season average
+    weight_xg: float = 0.6                # underlying numbers (xG, xA, xGC, saves, bonus)
     ep_next_weight: float = 0.2           # next GW blended with FPL's ep_next (which mostly tracks form)
     # How fixtures change a player's projection:
     #   ratings: from the team model (teams.py): expected goals for, and clean-sheet chance
     #   fdr: FPL's 1-5 difficulty with the multipliers below, and home/away
     fixture_model: str = "ratings"
-    # Under ratings: the share of a player's points that follows his team's expected goals
-    # (attack) and its clean-sheet chance (defence); the rest is unaffected by the fixture
-    attack_share: dict[str, float] = field(
-        default_factory=lambda: {"GKP": 0.1, "DEF": 0.3, "MID": 0.7, "FWD": 0.9})
-    cs_share: dict[str, float] = field(
-        default_factory=lambda: {"GKP": 0.6, "DEF": 0.5, "MID": 0.1, "FWD": 0.0})
+    fixture_strength: float = 1.0         # ratings: scales the fixture adjustment (0 = ignore fixtures)
+    # Small samples: form and points per game are pulled toward the position's average as if
+    # this many more matches had been played at it
+    shrink_form: float = 8.0
+    shrink_ppg: float = 8.0
     fdr_multipliers: dict[int, float] = field(
         default_factory=lambda: {1: 1.25, 2: 1.12, 3: 1.0, 4: 0.87, 5: 0.75})
     home: float = 1.05                    # fdr model only: the ratings model has its own home edge
@@ -57,9 +57,9 @@ class SuggestSettings:
 @dataclass
 class TeamSettings:
     """The team strength model (config.yaml `teams:`)."""
-    xg_weight: float = 0.6                # a match's evidence: this share xG, the rest actual goals
-    half_life: float = 6.0                # a match this many matches ago counts half
-    prior_matches: float = 4.0            # every team starts with this many average matches
+    xg_weight: float = 0.8                # a match's evidence: this share xG, the rest actual goals
+    half_life: float = 10.0               # a match this many matches ago counts half
+    prior_matches: float = 2.0            # every team starts with this many average matches
     iterations: int = 25
 
 

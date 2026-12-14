@@ -1,5 +1,9 @@
 from fpl_watcher.config import SuggestSettings
-from fpl_watcher.projection import (Norms, fixture_multiplier, minutes_factor, per_appearance, project_player, team_matches_played,
+from dataclasses import replace
+
+import pytest
+
+from fpl_watcher.projection import (Norms, fixture_adjustment, fixture_multiplier, minutes_factor, position_priors, shrink, per_appearance, project_player, team_matches_played,
                                     xg_points)
 
 from .conftest import element
@@ -33,7 +37,7 @@ def test_missing_underlying_numbers():
     for k in ("expected_goals_per_90", "expected_assists_per_90"):
         el.pop(k)
     assert xg_points(el, "MID") is None
-    assert per_appearance(el, "MID", S) == (0.25 * 3.5 + 0.40 * 4.1) / 0.65
+    assert per_appearance(el, "MID", S) == pytest.approx((S.weight_form * 3.5 + S.weight_ppg * 4.1) / (S.weight_form + S.weight_ppg))
 
 
 def test_minutes_factor_and_played():
@@ -53,18 +57,29 @@ def test_ep_next_blend_only_next_gw():
     assert by_gw[5] == 10.0 and by_gw[6] != 10.0
 
 
-def test_ratings_multiplier_by_position():
-    s = SuggestSettings(ep_next_weight=0.0)
-    norms = Norms(lam=1.5, cs=0.25)
-    easy = {"fdr": 3, "home": True, "lam": 2.5, "cs": 0.45}     # weak opponent
-    hard = {"fdr": 3, "home": True, "lam": 0.8, "cs": 0.08}     # strong opponent
-    for pos in ("GKP", "DEF", "MID", "FWD"):
-        assert fixture_multiplier(easy, pos, s, norms) > 1 > fixture_multiplier(hard, pos, s, norms)
-    avg = {"fdr": 3, "home": True, "lam": 1.5, "cs": 0.25}
-    assert fixture_multiplier(avg, "DEF", s, norms) == 1.0
-    # a defender leans on clean sheets more than a forward does
-    cs_only = {"fdr": 3, "home": True, "lam": 1.5, "cs": 0.5}
-    assert fixture_multiplier(cs_only, "DEF", s, norms) > fixture_multiplier(cs_only, "FWD", s, norms) == 1.0
+def test_fixture_adjustment_follows_fpl_scoring():
+    s = SuggestSettings()
+    norms = Norms(lam=1.5, cs=0.25, lam_against=1.5)
+    fwd = {**element(1, 1, etype=4), "expected_goals_per_90": "0.50", "expected_assists_per_90": "0.10"}
+    gk = {**element(2, 1, etype=1), "expected_goals_per_90": "0.0", "expected_assists_per_90": "0.0"}
+    avg = {"fdr": 3, "home": True, "lam": 1.5, "lam_against": 1.5, "cs": 0.25}
+    assert fixture_adjustment(avg, fwd, "FWD", s, norms) == 0 and fixture_adjustment(avg, gk, "GKP", s, norms) == 0
+    # the forward's goal/assist points (4 x 0.5 + 3 x 0.1 = 2.3) scale with team expected goals: +50% -> +1.15
+    easy_attack = {**avg, "lam": 2.25}
+    assert fixture_adjustment(easy_attack, fwd, "FWD", s, norms) == pytest.approx(1.15)
+    # a keeper: clean sheet 4 x (0.39 - 0.25) = 0.56, conceded -0.5 x (1.0 - 1.5) = +0.25
+    easy_defence = {**avg, "cs": 0.39, "lam_against": 1.0}
+    assert fixture_adjustment(easy_defence, gk, "GKP", s, norms) == pytest.approx(0.81)
+    assert fixture_adjustment(easy_defence, gk, "GKP", replace(s, fixture_strength=0), norms) == 0
+
+
+def test_shrink_toward_position_average():
+    assert shrink(12.0, 2, 4.0, 8) == pytest.approx(5.6)
+    assert shrink(12.0, 2, None, 8) == 12.0 and shrink(12.0, 2, 4.0, 0) == 12.0
+    priors = position_priors([{"element_type": 3, "starts": 6, "points_per_game": "5", "form": "4"},
+                              {"element_type": 3, "starts": 6, "points_per_game": "3", "form": "2"},
+                              {"element_type": 3, "starts": 1, "points_per_game": "20", "form": "20"}])
+    assert priors == {"MID": {"ppg": 4.0, "form": 3.0}}
 
 
 def test_fdr_mode_ignores_model():

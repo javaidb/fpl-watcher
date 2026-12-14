@@ -133,6 +133,42 @@ class FplClient:
                 log.warning("could not cache live GW%s (%s)", gw, e)
         return data
 
+    def _stored(self, sub: str, name: str, fetch, keep) -> dict:
+        """A JSON file under cache/<sub>/ kept as long as keep(data) says it's still good."""
+        file = self.cache_dir / sub / f"{name}.json" if self.cache_dir else None
+        if file and file.is_file():
+            try:
+                data = json.loads(file.read_text(encoding="utf-8"))
+                if keep(data, file):
+                    return data
+            except (OSError, ValueError):
+                log.debug("cache %s unreadable; fetching", file)
+        data = fetch()
+        if file:
+            try:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                tmp.replace(file)
+            except OSError as e:
+                log.warning("could not cache %s/%s (%s)", sub, name, e)
+        return data
+
+    def past_picks(self, entry_id: int, gw: int) -> dict:
+        """Picks for a gameweek whose deadline has passed: they never change, so kept for good."""
+        return self._stored("picks", f"{entry_id}-gw{gw:02d}", lambda: self.picks(entry_id, gw),
+                            lambda data, file: True)
+
+    def element_summary(self, element_id: int, need_round: int = 0) -> dict:
+        """A player's match-by-match history (with his price each round). The cached copy is used
+        while it covers need_round."""
+        def covers(data, file):
+            rounds = [h.get("round") or 0 for h in data.get("history") or []]
+            # A player who hasn't featured lately has no recent rows: a day-old copy is fine too
+            return (bool(rounds) and max(rounds) >= need_round) or time.time() - file.stat().st_mtime < 86400
+        return self._stored("players", str(element_id), lambda: self.get_json(f"element-summary/{element_id}/"),
+                            covers)
+
     def entry(self, entry_id: int) -> dict:
         return self.get_json(f"entry/{entry_id}/")
 

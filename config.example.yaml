@@ -20,17 +20,22 @@ compile:
 suggest:                                 # transfer, lineup and captain advice (all optional)
   # Points per appearance: a blend of form (last 30 days), points per game, and underlying
   # numbers (xG, xA, clean-sheet chance from xGC, keeper saves, bonus per start)
-  weight_form: 0.25
-  weight_ppg: 0.40
-  weight_xg: 0.35
+  # Tuned with `fpl-watcher backtest` (fit on GW2-10, checked on GW11-15 of 2026/27)
+  weight_form: 0.3
+  weight_ppg: 0.2
+  weight_xg: 0.6
   ep_next_weight: 0.2                    # next GW blended with FPL's own ep_next
   # How a fixture changes a projection. ratings: the team model below (each side's expected
   # goals and clean-sheet chance). fdr: FPL's 1-5 difficulty with fdr_multipliers, home, away.
   fixture_model: ratings
-  # ratings: share of a player's points that follows his team's expected goals (attack) and its
-  # clean-sheet chance (defence); the rest doesn't depend on the opponent
-  attack_share: {GKP: 0.1, DEF: 0.3, MID: 0.7, FWD: 0.9}
-  cs_share: {GKP: 0.6, DEF: 0.5, MID: 0.1, FWD: 0.0}
+  # ratings: a fixture adds or takes away points the way FPL scores them: the player's goal and
+  # assist rate x (team's expected goals / average), clean-sheet points x the change in clean-sheet
+  # chance, and the goals-conceded penalty. This scales that adjustment (0 = ignore fixtures).
+  fixture_strength: 1.0
+  # Small samples: form and points per game are pulled toward the position average as if this
+  # many more matches had been played at it
+  shrink_form: 8
+  shrink_ppg: 8
   fdr_multipliers: {1: 1.25, 2: 1.12, 3: 1.0, 4: 0.87, 5: 0.75}
   home: 1.05                             # fdr only
   away: 0.95
@@ -44,7 +49,7 @@ suggest:                                 # transfer, lineup and captain advice (
   min_chance_in: 50                      # never suggest buying a player below this chance
 
 teams:                                   # the team strength model (form, ratings, match odds)
-  xg_weight: 0.6                         # a match's evidence: 60% xG, 40% actual goals
-  half_life: 6                           # a match 6 matches ago counts half as much
-  prior_matches: 4                       # every team starts with 4 average matches (steadies early season)
+  xg_weight: 0.8                         # a match's evidence: 80% xG, 20% actual goals
+  half_life: 10                          # a match 10 matches ago counts half as much
+  prior_matches: 2                       # every team starts with 2 average matches (steadies early season)
   iterations: 25

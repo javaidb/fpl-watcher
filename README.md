@@ -64,16 +64,25 @@ Added to the snapshot as `suggestions` and shown at the top of the summary
 
 **Projected points** (`projection.py`), per player per gameweek over the horizon:
 
-- Points per appearance: a blend of form (25%), points per game (40%) and underlying numbers
-  (35%): appearance, xG and xA by position, clean-sheet chance from xG conceded, keeper saves,
-  bonus per start.
-- Multiplied by the share of the team's matches the player started, by the chance of playing
-  (rising 25 points a GW after the next), and per fixture by the match odds: the attacking part of
-  a player's points scales with his team's expected goals, the clean-sheet part with its
-  clean-sheet chance, each against the average fixture (shares by position, e.g. a defender 30%
-  attack / 50% clean sheet, a forward 90% / 0%). `fixture_model: fdr` uses FPL's difficulty
-  instead (FDR 1 ×1.25 … 5 ×0.75, home ×1.05 / away ×0.95). A blank scores 0 and a double counts twice.
+- Points per appearance: a blend of form (30%), points per game (20%) and underlying numbers
+  (60%): appearance, xG and xA by position, clean-sheet chance from xG conceded, keeper saves,
+  bonus per start. Form and points per game are pulled toward the position average as if 8 more
+  matches had been played at it, so a hot first few weeks don't dominate.
+- Each fixture adds or takes away points the way FPL scores them, against an average fixture:
+  the player's goal-and-assist rate scaled by his team's expected goals, clean-sheet points times
+  the change in clean-sheet chance, and the goals-conceded penalty for keepers and defenders
+  (`fixture_model: ratings`). `fixture_model: fdr` uses FPL's difficulty instead (FDR 1 ×1.25 …
+  5 ×0.75, home ×1.05 / away ×0.95).
+- Multiplied by the share of the team's matches the player started and by the chance of playing
+  (rising 25 points a GW after the next). A blank scores 0 and a double counts twice.
 - Next GW is blended 20% with FPL's own `ep_next`.
+
+The weights, shrinkage and team-model settings were tuned with the backtest: fitted on GW2–10 and
+checked on GW11–15, which the search never saw. There, against the old settings, the captain picked
+from your squads scored 28 vs 20 points (fdr) and 17 vs 11 (ratings), and the XI 240 vs 223 and
+235 vs 221. On those held-out weeks FPL's difficulty ranked players better than the team model
+(top 20 projected scored 4.64 vs 3.99 a week), but the backtest uses today's FDR values, which FPL
+revises as the season goes, so FDR there has partly seen the results it is predicting.
 
 **Lineup** (`lineup.py`): the best legal XI each GW (1 GK, 3–5 DEF, 2–5 MID, 1–3 FWD). The captain is
 the top projection and the vice the second. Bench: spare keeper, then outfielders best first.
@@ -94,13 +103,38 @@ and which don't. Nothing is filtered by it.
 These are heuristics, not a model trained on outcomes: the summary shows the projections behind
 every suggestion so you can judge them.
 
+## Backtest
+
+`fpl-watcher backtest [--from N] [--to N] [--no-transfers]` replays every past deadline of this
+season using only the data that existed then, and scores the advice against what happened. It
+saves `data/backtest/gwAA-gwBB.json` and prints a summary.
+
+- **As of each deadline:** player numbers are rebuilt from the earlier gameweeks' `event/{gw}/live/`
+  stats (points, minutes, starts, bonus, saves, xG, xA, xGC; form = points per team match over the
+  last 4 GWs). Later matches are hidden from the team model, and prices come from each player's
+  `element-summary/` history. Your squads come from your public picks.
+- **Projection accuracy:** next-GW projections against actual points (mean error, bias, rank
+  correlation, how the top 20 projected actually scored) for the team model (`ratings`), FPL
+  difficulty (`fdr`) and two plain baselines (`ppg`, `form`), plus the bias by position for
+  regular starters.
+- **Captain and lineup:** our captain and XI from the squad you fielded, against yours, in actual
+  points (no auto-subs or chips).
+- **Transfers:** our advice from your real squad, bank and free transfers each week, against the
+  transfers you made: the moved players' actual points over that GW and the next 2, minus hits.
+  Each week starts again from your real squad, and rolling a transfer earns no credit, so this is
+  the value of each week's advice on its own, not an alternative season.
+
+Not known for past deadlines, so left out rather than guessed: injury news, chance of playing and
+FPL's `ep_next`. FDR is today's, and players count for their current club. The first run looks up
+the price history of about 200 players (a few minutes at 1 request a second); it is cached after.
+
 ## Files
 
 | File | Holds | Committed |
 |---|---|---|
 | `config.yaml` | behaviour: paths, API rate and cache, horizon. Template `config.example.yaml` | no |
 | `me.yaml` | personal: `entry_id`, `leagues`, `rivals`. Template `me.example.yaml` | **never** |
-| `data/` | `snapshots/`, `cache/` (bootstrap-static and fixtures for 30 min; `live/` per gameweek, kept once final) | no |
+| `data/` | `snapshots/`, `cache/` (bootstrap-static and fixtures for 30 min; `live/` per gameweek, kept once final; `picks/` and `players/` for the backtest), `backtest/` | no |
 | `logs/` | `fpl-watcher.log`, rotated at 1 MB | no |
 
 Lookup order: config: `-c`, `$FPL_WATCHER_CONFIG`, `/etc/fpl-watcher/config.yaml`, `./config.yaml`.
@@ -145,5 +179,6 @@ fpl_watcher/
   transfers.py selling prices; the transfer search; roll or use
   suggest.py   puts them together into snapshot["suggestions"], with rival notes
   report.py    snapshot -> plain text
+  backtest.py  replays past deadlines and scores the advice
 tests/         fake FPL data in conftest.py; no real names or ids
 ```

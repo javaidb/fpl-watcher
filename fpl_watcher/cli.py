@@ -93,6 +93,32 @@ def cmd_show(cfg, args) -> int:
     return 0
 
 
+def cmd_backtest(cfg, args) -> int:
+    from . import backtest as bt
+
+    profile = load_profile(cfg, args.profile)
+    client = FplClient(cfg.api_base_url, max_rps=cfg.max_requests_per_second, timeout=cfg.api_timeout,
+                       cache_dir=cfg.cache_dir, cache_minutes=cfg.cache_minutes)
+    inp = bt.gather(client, profile.entry_id, refresh=args.refresh)
+    done = bt.complete_gws(inp.fixtures, inp.live)
+    if not done:
+        print("no completed gameweeks to replay yet", file=sys.stderr)
+        return 1
+    first = args.first or max(2, (inp.entry.get("started_event") or 1) + 1)
+    last = args.last or done[-1]
+    gws = [g for g in done if first <= g <= last]
+    if not gws:
+        print(f"no completed gameweeks between {first} and {last}", file=sys.stderr)
+        return 1
+    result = bt.replay(inp, gws, cfg.suggest, cfg.teams, client=client, transfers=not args.no_transfers)
+    log.info("backtest GW%s-%s: %d requests", gws[0], gws[-1], client.requests_made)
+    path = cfg.data_dir / "backtest" / f"gw{gws[0]:02d}-gw{gws[-1]:02d}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    _print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else bt.render(result))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fpl-watcher", description=__doc__)
     ap.add_argument("--version", action="version", version=__version__)
@@ -114,13 +140,22 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_show)
 
+    b = sub.add_parser("backtest", help="replay past deadlines and score the advice against what happened")
+    b.add_argument("--from", dest="first", type=int, help="first gameweek to replay (default: your second)")
+    b.add_argument("--to", dest="last", type=int, help="last gameweek (default: the latest complete one)")
+    b.add_argument("--no-transfers", action="store_true", help="skip the transfer check (no price lookups)")
+    b.add_argument("--profile")
+    b.add_argument("--json", action="store_true")
+    b.add_argument("--refresh", action="store_true")
+    b.set_defaults(func=cmd_backtest)
+
     args = ap.parse_args(argv)
     try:
         cfg = load_config(args.config)
     except ConfigError as e:
         print(f"config: {e}", file=sys.stderr)
         return 2
-    setup_logging(cfg, to_file=args.cmd == "compile", verbose=args.verbose)
+    setup_logging(cfg, to_file=args.cmd in ("compile", "backtest"), verbose=args.verbose)
     try:
         return args.func(cfg, args)
     except ConfigError as e:

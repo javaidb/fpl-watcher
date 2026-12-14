@@ -30,9 +30,19 @@ class SuggestSettings:
     weight_ppg: float = 0.40              # season average
     weight_xg: float = 0.35               # underlying numbers (xG, xA, xGC, saves, bonus)
     ep_next_weight: float = 0.2           # next GW blended with FPL's ep_next (which mostly tracks form)
+    # How fixtures change a player's projection:
+    #   ratings: from the team model (teams.py): expected goals for, and clean-sheet chance
+    #   fdr: FPL's 1-5 difficulty with the multipliers below, and home/away
+    fixture_model: str = "ratings"
+    # Under ratings: the share of a player's points that follows his team's expected goals
+    # (attack) and its clean-sheet chance (defence); the rest is unaffected by the fixture
+    attack_share: dict[str, float] = field(
+        default_factory=lambda: {"GKP": 0.1, "DEF": 0.3, "MID": 0.7, "FWD": 0.9})
+    cs_share: dict[str, float] = field(
+        default_factory=lambda: {"GKP": 0.6, "DEF": 0.5, "MID": 0.1, "FWD": 0.0})
     fdr_multipliers: dict[int, float] = field(
         default_factory=lambda: {1: 1.25, 2: 1.12, 3: 1.0, 4: 0.87, 5: 0.75})
-    home: float = 1.05
+    home: float = 1.05                    # fdr model only: the ratings model has its own home edge
     away: float = 0.95
     recovery_per_gw: float = 0.25         # an injured player's chance rises this much per GW after the next
     decay: float = 0.85                   # GW i of the horizon counts decay^i
@@ -42,6 +52,15 @@ class SuggestSettings:
     max_transfers: int = 3
     candidates_per_position: int = 15
     min_chance_in: int = 50               # don't suggest buying players below this chance next GW
+
+
+@dataclass
+class TeamSettings:
+    """The team strength model (config.yaml `teams:`)."""
+    xg_weight: float = 0.6                # a match's evidence: this share xG, the rest actual goals
+    half_life: float = 6.0                # a match this many matches ago counts half
+    prior_matches: float = 4.0            # every team starts with this many average matches
+    iterations: int = 25
 
 
 @dataclass
@@ -59,6 +78,7 @@ class Config:
     league_top_n: int = 5
 
     suggest: SuggestSettings = field(default_factory=SuggestSettings)
+    teams: TeamSettings = field(default_factory=TeamSettings)
 
     @property
     def snapshot_dir(self) -> Path:
@@ -119,26 +139,34 @@ def load_config(path: str | None = None) -> Config:
     cfg.league_top_n = int(comp.get("league_top_n", cfg.league_top_n))
     if cfg.horizon_gws < 1:
         raise ConfigError("compile.horizon_gws must be at least 1")
-    cfg.suggest = parse_suggest(raw.get("suggest") or {})
+    cfg.suggest = parse_section(SuggestSettings(), raw.get("suggest") or {}, "suggest")
+    if cfg.suggest.fixture_model not in ("ratings", "fdr"):
+        raise ConfigError("suggest.fixture_model must be ratings or fdr")
+    cfg.teams = parse_section(TeamSettings(), raw.get("teams") or {}, "teams")
     return cfg
 
 
 def parse_suggest(raw: dict) -> SuggestSettings:
-    s = SuggestSettings()
+    return parse_section(SuggestSettings(), raw, "suggest")
+
+
+def parse_section(s, raw: dict, name: str):
+    """Overlay a YAML mapping on a settings dataclass, checking names and types."""
     for key, value in raw.items():
         if not hasattr(s, key):
-            raise ConfigError(f"unknown setting suggest.{key}")
-        if key == "fdr_multipliers":
+            raise ConfigError(f"unknown setting {name}.{key}")
+        current = getattr(s, key)
+        if isinstance(current, dict):
+            key_type = type(next(iter(current)))
             try:
-                value = {**s.fdr_multipliers, **{int(k): float(v) for k, v in (value or {}).items()}}
+                value = {**current, **{key_type(k): float(v) for k, v in (value or {}).items()}}
             except (TypeError, ValueError, AttributeError):
-                raise ConfigError("suggest.fdr_multipliers wants {difficulty: multiplier}") from None
+                raise ConfigError(f"{name}.{key} wants a mapping like {current}") from None
         else:
-            current = getattr(s, key)
             try:
                 value = type(current)(value)
             except (TypeError, ValueError):
-                raise ConfigError(f"suggest.{key} must be a {type(current).__name__}, got {value!r}") from None
+                raise ConfigError(f"{name}.{key} must be a {type(current).__name__}, got {value!r}") from None
         setattr(s, key, value)
     return s
 

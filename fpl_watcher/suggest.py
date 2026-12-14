@@ -11,6 +11,7 @@ import logging
 from .config import SuggestSettings
 from .lineup import best_xi
 from .projection import POSITIONS, project_all
+from .teams import TeamModel
 from .transfers import Search, advise, purchase_prices, selling_price
 
 log = logging.getLogger(__name__)
@@ -20,7 +21,7 @@ def _m(tenths: int | float) -> float:
     return round(tenths / 10, 1)
 
 
-def suggest(raw: dict, snap: dict, s: SuggestSettings) -> dict:
+def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None = None) -> dict:
     picks = (raw.get("picks") or {}).get("picks") or []
     if not picks:
         return {"skipped": "no squad yet (first deadline not passed)"}
@@ -29,7 +30,7 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings) -> dict:
     teams = {t["id"]: t["short_name"] for t in boot["teams"]}
     gws = snap["meta"]["horizon"]
     next_gw = gws[0]
-    proj = project_all(boot["elements"], raw["fixtures"], gws, s)
+    proj = project_all(boot["elements"], raw["fixtures"], gws, s, model)
 
     squad = [p["element"] for p in picks if p["element"] in elements]
     freehit_gws = {c["event"] for c in (raw.get("history") or {}).get("chips") or [] if c["name"] == "freehit"}
@@ -106,6 +107,8 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings) -> dict:
         "rival_notes": notes,
         "squad_projections": {elements[p]["web_name"]: proj[p]["by_gw"] for p in squad},
         "selling_prices": {elements[p]["web_name"]: _m(sells[p]) for p in squad},
-        "assumptions": "Heuristic projections (form, points per game, xG/xA, fixture difficulty, "
-                       "minutes, availability). Squad as at the last deadline; free transfers estimated.",
+        "fixture_model": s.fixture_model if model is not None or s.fixture_model == "fdr" else "fdr",
+        "assumptions": "Heuristic projections (form, points per game, xG/xA, minutes, availability, and "
+                       "each fixture's expected goals and clean-sheet chance from the team model). "
+                       "Squad as at the last deadline; free transfers estimated.",
     }

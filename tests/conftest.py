@@ -21,7 +21,7 @@ def element(eid, team, etype=3, cost=55, status="a", chance=None, ep="4.0", news
 
 
 def fixture(gw, h, a, fh, fa, ko="2026-12-20T15:00:00Z"):
-    return {"event": gw, "team_h": h, "team_a": a, "team_h_difficulty": fh, "team_a_difficulty": fa,
+    return {"id": hash((gw, h, a)) % 10_000, "event": gw, "team_h": h, "team_a": a, "team_h_difficulty": fh, "team_a_difficulty": fa,
             "kickoff_time": ko}
 
 
@@ -72,7 +72,8 @@ def raw():
                 {"name": "bboost", "number": 1, "start_event": 1, "stop_event": 19},
                 {"name": "wildcard", "number": 1, "start_event": 20, "stop_event": 38},
             ]}
-    fixtures += [{**fixture(g, 1 + (g % 2), 3 + (g % 2), 3, 3), "finished": True} for g in (1, 2, 3, 4)]
+    fixtures += [{**fixture(g, 1 + (g % 2), 3 + (g % 2), 3, 3, ko=f"2026-12-0{g}T15:00:00Z"), "id": 100 + g,
+                  "finished": True, "team_h_score": 2, "team_a_score": g % 2} for g in (1, 2, 3, 4)]
     my_transfers = [{"element_in": 5, "element_in_cost": 50, "element_out": 16, "event": 2, "time": "x"}]
     return {"my_transfers": my_transfers, "bootstrap": boot, "fixtures": fixtures, "target_gw": 5, "entry": entry, "history": history,
             "picks": picks, "picks_gw": 4, "leagues": {900: standings},

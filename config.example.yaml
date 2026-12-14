@@ -24,8 +24,15 @@ suggest:                                 # transfer, lineup and captain advice (
   weight_ppg: 0.40
   weight_xg: 0.35
   ep_next_weight: 0.2                    # next GW blended with FPL's own ep_next
+  # How a fixture changes a projection. ratings: the team model below (each side's expected
+  # goals and clean-sheet chance). fdr: FPL's 1-5 difficulty with fdr_multipliers, home, away.
+  fixture_model: ratings
+  # ratings: share of a player's points that follows his team's expected goals (attack) and its
+  # clean-sheet chance (defence); the rest doesn't depend on the opponent
+  attack_share: {GKP: 0.1, DEF: 0.3, MID: 0.7, FWD: 0.9}
+  cs_share: {GKP: 0.6, DEF: 0.5, MID: 0.1, FWD: 0.0}
   fdr_multipliers: {1: 1.25, 2: 1.12, 3: 1.0, 4: 0.87, 5: 0.75}
-  home: 1.05
+  home: 1.05                             # fdr only
   away: 0.95
   recovery_per_gw: 0.25                  # an injured player's chance rises this much per GW after the next
   decay: 0.85                            # GW i of the horizon counts decay^i
@@ -35,3 +42,9 @@ suggest:                                 # transfer, lineup and captain advice (
   max_transfers: 3                       # 1 and 2 searched exhaustively, more greedily
   candidates_per_position: 15            # best players per position considered as buys
   min_chance_in: 50                      # never suggest buying a player below this chance
+
+teams:                                   # the team strength model (form, ratings, match odds)
+  xg_weight: 0.6                         # a match's evidence: 60% xG, 40% actual goals
+  half_life: 6                           # a match 6 matches ago counts half as much
+  prior_matches: 4                       # every team starts with 4 average matches (steadies early season)
+  iterations: 25

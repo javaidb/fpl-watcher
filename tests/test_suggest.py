@@ -32,6 +32,10 @@ def test_suggest_end_to_end(raw):
     snap["suggestions"] = sg
     text = render(snap)
     assert "== SUGGESTIONS ==" in text and "Captain" in text
+    assert "Team form" in text and "Best runs to attack" in text
+    assert len(snap["teams"]) == 4 and snap["team_model"]["matches"] == 4
+    fx5 = snap["squad"][0]["fixtures"]["5"][0]
+    assert 0 < fx5["win"] < 1 and 0 < fx5["cs"] < 1
 
 
 def test_suggest_without_squad(raw):

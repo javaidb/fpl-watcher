@@ -2,6 +2,8 @@
 
 per appearance  = blend of form, points per game and an xG/xA estimate
 per fixture     = per appearance x minutes factor x availability x fixture multiplier
+                  (ratings: from the team model's expected goals and clean-sheet chance;
+                   fdr: FPL's difficulty and home/away)
 per gameweek    = sum over that GW's fixtures (blank 0, double twice); the next GW is then
                   blended with FPL's own ep_next
 horizon value   = sum of decay^i x GW i
@@ -9,8 +11,10 @@ horizon value   = sum of decay^i x GW i
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from .config import SuggestSettings
+from .teams import TeamModel, fixture_view
 
 POSITIONS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 GOAL_POINTS = {"GKP": 6, "DEF": 6, "MID": 5, "FWD": 4}
@@ -33,17 +37,46 @@ def team_matches_played(fixtures: list[dict]) -> dict[int, int]:
     return played
 
 
-def team_schedule(fixtures: list[dict], gws: list[int]) -> dict[int, dict[int, list[tuple[int, bool]]]]:
-    """{team: {gw: [(fdr, home), ...]}} for the horizon."""
+def team_schedule(fixtures: list[dict], gws: list[int], model: TeamModel | None = None) -> dict[int, dict[int, list[dict]]]:
+    """{team: {gw: [fixture, ...]}} for the horizon. A fixture: fdr, home, and with a team model
+    its expected goals for (lam) and clean-sheet chance (cs)."""
     out: dict[int, dict[int, list]] = {}
     wanted = set(gws)
     for fx in fixtures:
         g = fx.get("event")
         if g not in wanted:
             continue
-        out.setdefault(fx["team_h"], {}).setdefault(g, []).append((fx.get("team_h_difficulty") or 3, True))
-        out.setdefault(fx["team_a"], {}).setdefault(g, []).append((fx.get("team_a_difficulty") or 3, False))
+        for team, opp, home, fdr in ((fx["team_h"], fx["team_a"], True, fx.get("team_h_difficulty")),
+                                     (fx["team_a"], fx["team_h"], False, fx.get("team_a_difficulty"))):
+            f = {"fdr": fdr or 3, "home": home}
+            if model is not None:
+                v = fixture_view(model, team, opp, home)
+                f.update(lam=v["xg_for"], cs=v["cs"])
+            out.setdefault(team, {}).setdefault(g, []).append(f)
     return out
+
+
+@dataclass
+class Norms:
+    """League averages the ratings multipliers are relative to."""
+    lam: float
+    cs: float
+
+
+def fixture_multiplier(fx: dict, pos: str, s: SuggestSettings, norms: Norms | None) -> float:
+    if s.fixture_model == "ratings" and norms is not None and "lam" in fx:
+        a, c = s.attack_share.get(pos, 0.5), s.cs_share.get(pos, 0.0)
+        return a * fx["lam"] / norms.lam + c * fx["cs"] / norms.cs + (1 - a - c)
+    return s.fdr_multipliers.get(fx["fdr"], 1.0) * (s.home if fx["home"] else s.away)
+
+
+def league_norms(schedule: dict[int, dict[int, list[dict]]], model: TeamModel) -> Norms:
+    """Average expected goals and clean-sheet chance over the horizon's fixtures, so that an
+    average fixture has a multiplier of 1."""
+    fxs = [f for by_gw in schedule.values() for fs in by_gw.values() for f in fs if "lam" in f]
+    if not fxs:
+        return Norms(lam=model.mu, cs=math.exp(-model.mu))
+    return Norms(lam=sum(f["lam"] for f in fxs) / len(fxs), cs=sum(f["cs"] for f in fxs) / len(fxs))
 
 
 def xg_points(el: dict, pos: str) -> float | None:
@@ -90,7 +123,7 @@ def availability(el: dict, offset: int, s: SuggestSettings) -> float:
 
 
 def project_player(el: dict, schedule: dict[int, list], gws: list[int], team_played: int,
-                   s: SuggestSettings) -> dict:
+                   s: SuggestSettings, norms: Norms | None = None) -> dict:
     pos = POSITIONS.get(el["element_type"])
     if pos is None:
         return {"by_gw": {g: 0.0 for g in gws}, "horizon_value": 0.0}
@@ -98,8 +131,7 @@ def project_player(el: dict, schedule: dict[int, list], gws: list[int], team_pla
     by_gw = {}
     for i, g in enumerate(gws):
         avail = availability(el, i, s)
-        pts = sum(base * avail * s.fdr_multipliers.get(fdr, 1.0) * (s.home if home else s.away)
-                  for fdr, home in schedule.get(g, []))
+        pts = sum(base * avail * fixture_multiplier(fx, pos, s, norms) for fx in schedule.get(g, []))
         if i == 0 and s.ep_next_weight > 0:
             ep = _f(el.get("ep_next"))
             if ep is not None:
@@ -109,8 +141,11 @@ def project_player(el: dict, schedule: dict[int, list], gws: list[int], team_pla
     return {"by_gw": by_gw, "horizon_value": round(value, 2)}
 
 
-def project_all(elements: list[dict], fixtures: list[dict], gws: list[int], s: SuggestSettings) -> dict[int, dict]:
+def project_all(elements: list[dict], fixtures: list[dict], gws: list[int], s: SuggestSettings,
+                model: TeamModel | None = None) -> dict[int, dict]:
+    use = model if s.fixture_model == "ratings" else None
     played = team_matches_played(fixtures)
-    sched = team_schedule(fixtures, gws)
-    return {el["id"]: project_player(el, sched.get(el["team"], {}), gws, played.get(el["team"], 0), s)
+    sched = team_schedule(fixtures, gws, use)
+    norms = league_norms(sched, use) if use else None
+    return {el["id"]: project_player(el, sched.get(el["team"], {}), gws, played.get(el["team"], 0), s, norms)
             for el in elements}

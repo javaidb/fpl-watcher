@@ -14,7 +14,8 @@ import logging
 from statistics import mean
 
 from .api import FplClient, FplError
-from .config import Profile
+from .config import Profile, TeamSettings
+from .teams import TeamModel, build_model, fixture_view, teams_section
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +62,9 @@ def gather(client: FplClient, profile: Profile, gw: int | None = None, refresh: 
         "rivals": {},
         "leagues": {},
         "my_transfers": [],
+        "live": {},
     }
+    raw["live"] = gather_live(client, raw["fixtures"])
     raw["picks"], raw["picks_gw"] = _squad_picks(client, profile.entry_id, target, raw["entry"])
     try:
         raw["my_transfers"] = client.transfers(profile.entry_id)    # for selling prices
@@ -82,6 +85,24 @@ def gather(client: FplClient, profile: Profile, gw: int | None = None, refresh: 
         except FplError as e:
             log.warning("rival %s: %s", rival, e)
     return raw
+
+
+def gather_live(client: FplClient, fixtures: list[dict]) -> dict[int, dict]:
+    """Players' stats for every gameweek with a played match (team xG per match comes from
+    these). Final gameweeks are cached for good, so after the first run this is cheap."""
+    by_gw: dict[int, list[dict]] = {}
+    for fx in fixtures:
+        if fx.get("event"):
+            by_gw.setdefault(fx["event"], []).append(fx)
+    live = {}
+    for gw, fxs in sorted(by_gw.items()):
+        if not any(f.get("finished") or f.get("finished_provisional") for f in fxs):
+            continue
+        try:
+            live[gw] = client.event_live(gw, final=all(f.get("finished") for f in fxs))
+        except FplError as e:
+            log.warning("GW%s live stats: %s (team xG for it falls back to goals)", gw, e)
+    return live
 
 
 def _squad_picks(client: FplClient, entry_id: int, target: int, entry: dict):
@@ -114,8 +135,10 @@ def _f(value, default=None):
         return default
 
 
-def team_fixtures(fixtures: list[dict], team_id: int, gws: list[int], teams: dict[int, dict]) -> dict[int, list]:
-    """{gw: [fixture, ...]} for one team; [] is a blank, two entries a double."""
+def team_fixtures(fixtures: list[dict], team_id: int, gws: list[int], teams: dict[int, dict],
+                  model: TeamModel | None = None) -> dict[int, list]:
+    """{gw: [fixture, ...]} for one team; [] is a blank, two entries a double. With a team model
+    each fixture also gets its odds: win/draw/loss, clean sheet, expected goals for/against."""
     out: dict[int, list] = {g: [] for g in gws}
     for fx in fixtures:
         g = fx.get("event")
@@ -127,8 +150,11 @@ def team_fixtures(fixtures: list[dict], team_id: int, gws: list[int], teams: dic
             opp, home, fdr = fx["team_h"], False, fx.get("team_a_difficulty")
         else:
             continue
-        out[g].append({"opponent": teams.get(opp, {}).get("short_name", str(opp)), "home": home,
-                       "fdr": fdr, "kickoff": fx.get("kickoff_time")})
+        f = {"opponent": teams.get(opp, {}).get("short_name", str(opp)), "home": home,
+             "fdr": fdr, "kickoff": fx.get("kickoff_time")}
+        if model is not None:
+            f.update({k: round(v, 2) for k, v in fixture_view(model, team_id, opp, home).items()})
+        out[g].append(f)
     for g in out:
         out[g].sort(key=lambda x: x["kickoff"] or "")
     return out
@@ -141,6 +167,11 @@ def fdr_summary(by_gw: dict[int, list]) -> dict:
         "avg_fdr": round(mean(fdrs), 2) if fdrs else None,
         "blanks": [g for g, v in by_gw.items() if not v],
         "doubles": [g for g, v in by_gw.items() if len(v) > 1],
+        # With odds: the run's total expected goals for and clean-sheet chances
+        "xg_for_total": round(sum(fx["xg_for"] for fxs in by_gw.values() for fx in fxs), 2)
+                        if all("xg_for" in fx for fxs in by_gw.values() for fx in fxs) else None,
+        "cs_total": round(sum(fx["cs"] for fxs in by_gw.values() for fx in fxs), 2)
+                    if all("cs" in fx for fxs in by_gw.values() for fx in fxs) else None,
     }
 
 
@@ -178,8 +209,9 @@ def chip_status(boot: dict, history: dict, target: int) -> dict:
     return {"used": used, "available": available if defs else None}
 
 
-def _player(el: dict, teams: dict, types: dict, fixtures: list, gws: list[int], pick: dict | None = None) -> dict:
-    by_gw = team_fixtures(fixtures, el["team"], gws, teams)
+def _player(el: dict, teams: dict, types: dict, fixtures: list, gws: list[int], pick: dict | None = None,
+            model: TeamModel | None = None) -> dict:
+    by_gw = team_fixtures(fixtures, el["team"], gws, teams, model)
     p = {
         "id": el["id"],
         "name": el["web_name"],
@@ -244,7 +276,8 @@ def league_summary(standings: dict, my_entry: int, my_total: int, label: str | N
 # ---- the snapshot --------------------------------------------------------------------------------
 
 def build_snapshot(raw: dict, profile: Profile, horizon: int = 5, top_n: int = 5,
-                   now: dt.datetime | None = None) -> dict:
+                   now: dt.datetime | None = None, team_model: tuple[TeamModel, list[dict]] | None = None,
+                   team_settings: TeamSettings | None = None) -> dict:
     boot, fixtures, entry, history = raw["bootstrap"], raw["fixtures"], raw["entry"], raw["history"]
     target = raw["target_gw"]
     events = {e["id"]: e for e in boot["events"]}
@@ -252,6 +285,7 @@ def build_snapshot(raw: dict, profile: Profile, horizon: int = 5, top_n: int = 5
     teams = {t["id"]: t for t in boot["teams"]}
     types = {t["id"]: t for t in boot["element_types"]}
     elements = {e["id"]: e for e in boot["elements"]}
+    model, match_rows = team_model or build_model(raw, team_settings or TeamSettings())
 
     # Squad
     squad = []
@@ -261,7 +295,7 @@ def build_snapshot(raw: dict, profile: Profile, horizon: int = 5, top_n: int = 5
         if el is None:
             log.warning("player %s is no longer in the game", pk["element"])
             continue
-        squad.append(_player(el, teams, types, fixtures, gws, pk))
+        squad.append(_player(el, teams, types, fixtures, gws, pk, model))
     my_ids = {p["id"] for p in squad}
 
     # Manager
@@ -307,7 +341,7 @@ def build_snapshot(raw: dict, profile: Profile, horizon: int = 5, top_n: int = 5
     # Every team's run of fixtures, easiest first
     teams_fdr = []
     for tid, t in teams.items():
-        by_gw = team_fixtures(fixtures, tid, gws, teams)
+        by_gw = team_fixtures(fixtures, tid, gws, teams, model)
         teams_fdr.append({"team": t["short_name"], "name": t["name"],
                           "fixtures": {str(g): v for g, v in by_gw.items()}, **fdr_summary(by_gw)})
     teams_fdr.sort(key=lambda t: (t["avg_fdr"] is None, t["avg_fdr"] or 0, -t["fixture_count"]))
@@ -352,6 +386,10 @@ def build_snapshot(raw: dict, profile: Profile, horizon: int = 5, top_n: int = 5
         "squad": squad,
         "flags": flags,
         "teams_fdr": teams_fdr,
+        "teams": teams_section(model, match_rows, teams),
+        "team_model": {"matches": model.matches, "goals_per_team_match": round(model.mu, 2),
+                       "home_edge": round(model.home_edge, 3),
+                       "xg_estimated_rows": sum(1 for r in match_rows if r["xg_estimated"])},
         "leagues": leagues,
         "rivals": rivals,
     }

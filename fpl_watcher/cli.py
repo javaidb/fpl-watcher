@@ -14,6 +14,7 @@ from .compile import CompileError, build_snapshot, gather
 from .config import ConfigError, load_config, load_profile
 from .report import render
 from .suggest import suggest
+from .teams import build_model
 
 log = logging.getLogger("fpl_watcher")
 
@@ -63,9 +64,10 @@ def cmd_compile(cfg, args) -> int:
     client = FplClient(cfg.api_base_url, max_rps=cfg.max_requests_per_second, timeout=cfg.api_timeout,
                        cache_dir=cfg.cache_dir, cache_minutes=cfg.cache_minutes)
     raw = gather(client, profile, gw=args.gw, refresh=args.refresh)
-    snap = build_snapshot(raw, profile, horizon=cfg.horizon_gws, top_n=cfg.league_top_n)
+    model, rows = build_model(raw, cfg.teams)
+    snap = build_snapshot(raw, profile, horizon=cfg.horizon_gws, top_n=cfg.league_top_n, team_model=(model, rows))
     if not args.no_suggest:
-        snap["suggestions"] = suggest(raw, snap, cfg.suggest)
+        snap["suggestions"] = suggest(raw, snap, cfg.suggest, model)
     log.info("GW%s compiled with %d requests", snap["meta"]["gameweek"], client.requests_made)
     if not args.no_save:
         path = save_snapshot(cfg, snap)

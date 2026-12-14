@@ -35,6 +35,28 @@ Only endpoints anyone can read are used, no login. So:
 - Selling prices aren't public: the suggestions work them out from your transfer history (see
   *Suggestions*); the squad list shows current prices.
 
+## Team form and match odds
+
+`teams.py` builds a small team model from free FPL data, match by match:
+
+- **Matches**: every played fixture's score (`fixtures/`), and each team's xG and xG against, summed
+  from its players' stats in `event/{gw}/live/` (one request per gameweek; finished gameweeks are
+  cached for good in `data/cache/live/`). In a double gameweek FPL gives one xG per player for the
+  week, so it is split across the two matches by goals scored, and those rows are marked
+  `xg_estimated`.
+- **Form**: per team, the last 5 and 10 matches (results, points per game, goals and xG for and
+  against), home and away, and a rising/falling marker (last 5 vs the season).
+- **Ratings**: attack and defence strength, 1.0 = league average, from 60% xG and 40% goals per match,
+  adjusted for the opponents faced, with recent matches counting more (half-life 6 matches), and
+  steadied toward average early in the season.
+- **Odds**: for any fixture, each side's expected goals (attack × opposing defence × league average,
+  with the home edge measured this season), then the chance of a win, draw or loss and of a clean
+  sheet. Scores are treated as independent Poisson, which slightly underrates draws.
+
+The snapshot gets `teams` (form and ratings) and every fixture gets `win`, `draw`, `loss`, `cs`,
+`xg_for` and `xg_against`. The summary shows fixtures as `MUN(H)70/34` (win % / clean-sheet %),
+the best runs to attack and to defend, and a team form table.
+
 ## Suggestions
 
 Added to the snapshot as `suggestions` and shown at the top of the summary
@@ -46,8 +68,11 @@ Added to the snapshot as `suggestions` and shown at the top of the summary
   (35%): appearance, xG and xA by position, clean-sheet chance from xG conceded, keeper saves,
   bonus per start.
 - Multiplied by the share of the team's matches the player started, by the chance of playing
-  (rising 25 points a GW after the next), and per fixture by difficulty (FDR 1 ×1.25 … 5 ×0.75) and
-  home ×1.05 / away ×0.95. A blank scores 0 and a double counts twice.
+  (rising 25 points a GW after the next), and per fixture by the match odds: the attacking part of
+  a player's points scales with his team's expected goals, the clean-sheet part with its
+  clean-sheet chance, each against the average fixture (shares by position, e.g. a defender 30%
+  attack / 50% clean sheet, a forward 90% / 0%). `fixture_model: fdr` uses FPL's difficulty
+  instead (FDR 1 ×1.25 … 5 ×0.75, home ×1.05 / away ×0.95). A blank scores 0 and a double counts twice.
 - Next GW is blended 20% with FPL's own `ep_next`.
 
 **Lineup** (`lineup.py`): the best legal XI each GW (1 GK, 3–5 DEF, 2–5 MID, 1–3 FWD). The captain is
@@ -75,7 +100,7 @@ every suggestion so you can judge them.
 |---|---|---|
 | `config.yaml` | behaviour: paths, API rate and cache, horizon. Template `config.example.yaml` | no |
 | `me.yaml` | personal: `entry_id`, `leagues`, `rivals`. Template `me.example.yaml` | **never** |
-| `data/` | `snapshots/`, `cache/` (bootstrap-static and fixtures, reused for 30 min) | no |
+| `data/` | `snapshots/`, `cache/` (bootstrap-static and fixtures for 30 min; `live/` per gameweek, kept once final) | no |
 | `logs/` | `fpl-watcher.log`, rotated at 1 MB | no |
 
 Lookup order: config: `-c`, `$FPL_WATCHER_CONFIG`, `/etc/fpl-watcher/config.yaml`, `./config.yaml`.
@@ -114,6 +139,7 @@ fpl_watcher/
   config.py    config.yaml and the personal me.yaml
   api.py       public FPL API: rate limit, retries, on-disk cache
   compile.py   fetch (gather) and build the snapshot (build_snapshot, no network)
+  teams.py     match rows, team form, attack/defence ratings, match odds
   projection.py  expected points per player per GW
   lineup.py    best legal XI, captain, bench; a squad's value over the horizon
   transfers.py selling prices; the transfer search; roll or use

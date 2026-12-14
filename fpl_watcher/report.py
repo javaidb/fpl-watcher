@@ -5,9 +5,20 @@ import datetime as dt
 
 
 def _fx(fxs: list[dict]) -> str:
+    """MUN(H)70/34: opponent, venue, win % / clean-sheet % (FDR instead when there are no odds)."""
     if not fxs:
         return "-"
-    return "+".join(f"{f['opponent']}{'(H)' if f['home'] else '(a)'}{f['fdr'] or '?'}" for f in fxs)
+    def one(f):
+        venue = "(H)" if f["home"] else "(a)"
+        if "win" in f:
+            return f"{f['opponent']}{venue}{f['win'] * 100:.0f}/{f['cs'] * 100:.0f}"
+        return f"{f['opponent']}{venue}{f['fdr'] or '?'}"
+    return "+".join(one(f) for f in fxs)
+
+
+def _odds_shown(snap: dict) -> bool:
+    return any("win" in f for p in snap.get("squad", []) for fs in p["fixtures"].values() for f in fs) \
+        or any("win" in f for t in snap.get("teams_fdr", []) for fs in t["fixtures"].values() for f in fs)
 
 
 def _deadline(iso: str | None) -> str:
@@ -48,7 +59,9 @@ def render(snap: dict, teams_shown: int = 6) -> str:
 
     horizon = [str(g) for g in meta["horizon"]]
     out.append("")
+    odds = _odds_shown(snap)
     out.append(f"Squad (as at GW{m['squad_from_gw']} deadline) — next {len(horizon)}: GW{horizon[0]}–{horizon[-1]}"
+               + ("  [fixtures: win% / clean-sheet%]" if odds else "")
                if snap["squad"] else "No squad yet (first deadline not passed).")
     for p in snap["squad"]:
         if p["slot"] == 12:
@@ -75,12 +88,25 @@ def render(snap: dict, teams_shown: int = 6) -> str:
         out.append(f"  Double in GW{gw}: {', '.join(flags['double_next'])}")
 
     out.append("")
-    out.append(f"Easiest runs GW{horizon[0]}–{horizon[-1]}:")
-    for t in snap["teams_fdr"][:teams_shown]:
-        out.append(f"  {t['team']:<4} avg {t['avg_fdr']}  " + " ".join(_fx(t["fixtures"].get(g, [])) for g in horizon))
-    out.append("Hardest:")
-    for t in [t for t in snap["teams_fdr"] if t["avg_fdr"] is not None][-3:][::-1]:
-        out.append(f"  {t['team']:<4} avg {t['avg_fdr']}  " + " ".join(_fx(t["fixtures"].get(g, [])) for g in horizon))
+    run = lambda t: " ".join(_fx(t["fixtures"].get(g, [])) for g in horizon)
+    if odds and all(t.get("xg_for_total") is not None for t in snap["teams_fdr"]):
+        out.append(f"Best runs to attack GW{horizon[0]}–{horizon[-1]} (expected goals for):")
+        for t in sorted(snap["teams_fdr"], key=lambda t: -t["xg_for_total"])[:teams_shown]:
+            out.append(f"  {t['team']:<4} {t['xg_for_total']:<5} {run(t)}")
+        out.append("Best runs to defend (expected clean sheets):")
+        for t in sorted(snap["teams_fdr"], key=lambda t: -t["cs_total"])[:teams_shown]:
+            out.append(f"  {t['team']:<4} {t['cs_total']:<5} {run(t)}")
+    else:
+        out.append(f"Easiest runs GW{horizon[0]}–{horizon[-1]}:")
+        for t in snap["teams_fdr"][:teams_shown]:
+            out.append(f"  {t['team']:<4} avg {t['avg_fdr']}  {run(t)}")
+        out.append("Hardest:")
+        for t in [t for t in snap["teams_fdr"] if t["avg_fdr"] is not None][-3:][::-1]:
+            out.append(f"  {t['team']:<4} avg {t['avg_fdr']}  {run(t)}")
+
+    if snap.get("teams"):
+        out.append("")
+        out.extend(render_teams(snap["teams"], snap.get("team_model") or {}))
 
     for lg in snap["leagues"]:
         out.append("")
@@ -155,4 +181,19 @@ def render_suggestions(sg: dict) -> list[str]:
         if n["not_owned_by"]:
             parts.append("not owned by " + ", ".join(n["not_owned_by"]))
         out.append(f"  Rivals, {n['player']} ({n['role']}): " + "; ".join(parts))
+    return out
+
+
+def render_teams(teams: list[dict], model: dict) -> list[str]:
+    arrow = {"rising": "↑", "falling": "↓", "steady": "·", None: " "}
+    out = [f"Team form (strength: attack x / defence x league average; {model.get('matches', '?')} matches)",
+           "        att   def   last5  ppg5  xG5 for-agst   season xG for-agst"]
+    for t in teams:
+        f5, s = t["form5"], t["season"]
+        xg5 = f"{f5['xgf']:.2f}-{f5['xga']:.2f}" if f5.get("xgf") is not None else "  -  "
+        xgs = f"{s['xgf']:.2f}-{s['xga']:.2f}" if s.get("xgf") is not None else "  -  "
+        out.append(f"  {t['team']:<4}  {t['attack']:.2f}  {t['defence']:.2f}  {f5.get('results', ''):<5}  "
+                   f"{f5.get('ppg', 0):<4}  {xg5:<11}  {arrow[t['trend']]}  {xgs}")
+    if model.get("xg_estimated_rows"):
+        out.append(f"  ({model['xg_estimated_rows']} team-matches have xG split from a double gameweek)")
     return out

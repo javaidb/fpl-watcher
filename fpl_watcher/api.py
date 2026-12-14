@@ -110,6 +110,29 @@ class FplClient:
     def fixtures(self, refresh: bool = False) -> list:
         return self._cached("fixtures", "fixtures/", refresh)
 
+    def event_live(self, gw: int, final: bool) -> dict:
+        """Every player's stats for one gameweek. Once a GW is final (all its matches confirmed)
+        it never changes, so it is kept for good; until then it's cached like bootstrap."""
+        file = self.cache_dir / "live" / f"gw{gw:02d}.json" if self.cache_dir else None
+        if file and file.is_file():
+            try:
+                stored = json.loads(file.read_text(encoding="utf-8"))
+                fresh = time.time() - file.stat().st_mtime < self.cache_seconds
+                if stored.get("final") or fresh:
+                    return stored["data"]
+            except (OSError, ValueError, KeyError):
+                log.debug("cache %s unreadable; fetching", file)
+        data = self.get_json(f"event/{gw}/live/")
+        if file:
+            try:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = file.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"final": final, "data": data}), encoding="utf-8")
+                tmp.replace(file)
+            except OSError as e:
+                log.warning("could not cache live GW%s (%s)", gw, e)
+        return data
+
     def entry(self, entry_id: int) -> dict:
         return self.get_json(f"entry/{entry_id}/")
 

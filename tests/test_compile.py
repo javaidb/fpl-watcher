@@ -107,6 +107,7 @@ class FakeClient:
     def history(self, eid): return self.raw["history"]
     def league_standings(self, lid): return self.raw["leagues"][lid]
     def transfers(self, eid): return self.raw.get("my_transfers", [])
+    def event_live(self, gw, final): return {"elements": []}
 
     def picks(self, eid, gw):
         self.calls.append((eid, gw))

@@ -1,7 +1,8 @@
-"""Command line: fpl-watcher compile | show."""
+"""Command line: fpl-watcher compile | show | backtest | run | digest | pending | ack | status."""
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import logging
 import sys
@@ -9,12 +10,13 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import __version__
-from .api import FplClient, FplError
-from .compile import CompileError, build_snapshot, gather
+from . import digest, runner
+from .api import FplError
+from .compile import CompileError, target_gameweek
 from .config import ConfigError, load_config, load_profile
+from .outbox import read_json
 from .report import render
-from .suggest import suggest
-from .teams import build_model
+from .runner import latest_snapshot, make_client, save_snapshot, snapshot_path
 
 log = logging.getLogger("fpl_watcher")
 
@@ -39,19 +41,6 @@ def setup_logging(cfg, to_file: bool, verbose: bool) -> None:
     logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 
-def snapshot_path(cfg, gw: int) -> Path:
-    return cfg.snapshot_dir / f"gw{gw:02d}.json"
-
-
-def save_snapshot(cfg, snap: dict) -> Path:
-    path = snapshot_path(cfg, snap["meta"]["gameweek"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(snap, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
-    return path
-
-
 def _print(text: str) -> None:
     # Always UTF-8 (£, accented names), also when piped on Windows, where the default is cp1252
     if hasattr(sys.stdout, "reconfigure"):
@@ -61,17 +50,10 @@ def _print(text: str) -> None:
 
 def cmd_compile(cfg, args) -> int:
     profile = load_profile(cfg, args.profile)
-    client = FplClient(cfg.api_base_url, max_rps=cfg.max_requests_per_second, timeout=cfg.api_timeout,
-                       cache_dir=cfg.cache_dir, cache_minutes=cfg.cache_minutes)
-    raw = gather(client, profile, gw=args.gw, refresh=args.refresh)
-    model, rows = build_model(raw, cfg.teams)
-    snap = build_snapshot(raw, profile, horizon=cfg.horizon_gws, top_n=cfg.league_top_n, team_model=(model, rows))
-    if not args.no_suggest:
-        snap["suggestions"] = suggest(raw, snap, cfg.suggest, model)
-    log.info("GW%s compiled with %d requests", snap["meta"]["gameweek"], client.requests_made)
+    snap = runner.compile_snapshot(cfg, profile, make_client(cfg), gw=args.gw, refresh=args.refresh,
+                                   with_suggestions=not args.no_suggest)
     if not args.no_save:
-        path = save_snapshot(cfg, snap)
-        log.info("saved %s", path)
+        log.info("saved %s", save_snapshot(cfg, snap))
     _print(json.dumps(snap, indent=2, ensure_ascii=False) if args.json else render(snap))
     return 0
 
@@ -97,8 +79,7 @@ def cmd_backtest(cfg, args) -> int:
     from . import backtest as bt
 
     profile = load_profile(cfg, args.profile)
-    client = FplClient(cfg.api_base_url, max_rps=cfg.max_requests_per_second, timeout=cfg.api_timeout,
-                       cache_dir=cfg.cache_dir, cache_minutes=cfg.cache_minutes)
+    client = make_client(cfg)
     inp = bt.gather(client, profile.entry_id, refresh=args.refresh)
     done = bt.complete_gws(inp.fixtures, inp.live)
     if not done:
@@ -116,6 +97,89 @@ def cmd_backtest(cfg, args) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     _print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else bt.render(result))
+    return 0
+
+
+def cmd_run(cfg, args) -> int:
+    profile = load_profile(cfg, args.profile)
+    now = dt.datetime.fromisoformat(args.now) if args.now else None
+    if now and now.tzinfo is None:
+        now = now.replace(tzinfo=dt.timezone.utc)
+    result = runner.run(cfg, profile, make_client(cfg), now=now)
+    log.info("run: %s", result.line())
+    _print(json.dumps(result.__dict__) if args.json else result.line())
+    return 0
+
+
+def cmd_digest(cfg, args) -> int:
+    """The phone summary now: from the saved snapshot if it is for the next deadline and fresh, else compiled."""
+    client = make_client(cfg)
+    snap = None if args.refresh else latest_snapshot(cfg)
+    if snap is not None:
+        try:
+            gw = target_gameweek(client.bootstrap()["events"])["id"]
+        except CompileError:
+            gw = snap["meta"]["gameweek"]                 # off-season: the last one is all there is
+        made = dt.datetime.fromisoformat(snap["meta"]["generated_at"])
+        age = dt.datetime.now(dt.timezone.utc) - made
+        if snap["meta"]["gameweek"] != gw or age > dt.timedelta(hours=args.max_age_hours):
+            snap = None
+    if snap is None:
+        snap = runner.compile_snapshot(cfg, load_profile(cfg, args.profile), client, refresh=args.refresh)
+        save_snapshot(cfg, snap)
+    msgs = digest.messages(snap, cfg.notify.max_chars)
+    if args.part:
+        msgs = [m for m in msgs if m["key"] == args.part]
+    if args.json:
+        _print(json.dumps({"generated_at": snap["meta"]["generated_at"], "messages": msgs}, ensure_ascii=False))
+    else:
+        _print("\n\n".join(f"[{m['title']}]\n{m['message']}" for m in msgs))
+    return 0
+
+
+def cmd_pending(cfg, args) -> int:
+    msgs = runner.outbox(cfg).pending(args.limit)
+    if args.json:
+        _print(json.dumps({"messages": msgs}, ensure_ascii=False))
+    else:
+        _print("\n".join(f"{m['id']}  {m['title']}  (tries {m['attempts']})" for m in msgs) or "nothing pending")
+    return 0
+
+
+def cmd_ack(cfg, args) -> int:
+    try:
+        m = runner.outbox(cfg).ack(args.id, ok=args.failed is None, error=args.failed)
+    except KeyError:
+        print(f"no message {args.id}", file=sys.stderr)
+        return 1
+    print(f"{m['id']} {m['state']}")
+    return 0
+
+
+def cmd_status(cfg, args) -> int:
+    state = read_json(cfg.state_dir / "schedule.json", {})
+    snap = latest_snapshot(cfg)
+    msgs = runner.outbox(cfg).all()
+    out = {"schedule": state.get("gw") and {k: v for k, v in state.items() if k != "advice"},
+           "latest_snapshot": snap and {"gameweek": snap["meta"]["gameweek"],
+                                        "generated_at": snap["meta"]["generated_at"]},
+           "outbox": {st: sum(m["state"] == st for m in msgs) for st in ("pending", "sent", "dropped")},
+           "recent": [{k: m[k] for k in ("id", "gw", "kind", "title", "state", "attempts", "last_error", "created")}
+                      for m in msgs[-10:]]}
+    if args.json:
+        _print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+    lines = []
+    sch = out["schedule"]
+    lines.append(f"GW{sch['gw']}: summary {sch.get('preview_at') or 'not yet'}, recheck {sch.get('final_at') or 'not yet'}"
+                 if sch else "No gameweek handled yet")
+    ls = out["latest_snapshot"]
+    lines.append(f"Latest snapshot GW{ls['gameweek']} at {ls['generated_at']}" if ls else "No snapshot yet")
+    lines.append("Outbox: " + ", ".join(f"{v} {k}" for k, v in out["outbox"].items()))
+    for m in out["recent"]:
+        err = f"  ({m['last_error']})" if m["last_error"] else ""
+        lines.append(f"  {m['id']} GW{m['gw']} {m['kind']:<7} {m['state']:<7} {m['title']}{err}")
+    _print("\n".join(lines))
     return 0
 
 
@@ -149,13 +213,41 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--refresh", action="store_true")
     b.set_defaults(func=cmd_backtest)
 
+    r = sub.add_parser("run", help="the timer's job: summary before the deadline, alert if the advice changes")
+    r.add_argument("--profile")
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--now", help=argparse.SUPPRESS)          # testing: pretend it is this ISO time
+    r.set_defaults(func=cmd_run)
+
+    d = sub.add_parser("digest", help="the phone summary now (compiles if the saved one is stale)")
+    d.add_argument("--profile")
+    d.add_argument("--refresh", action="store_true", help="always compile afresh")
+    d.add_argument("--max-age-hours", type=float, default=6.0, help="recompile if the snapshot is older (default 6)")
+    d.add_argument("--part", choices=["gameweek", "leagues"], help="only this message")
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(func=cmd_digest)
+
+    p = sub.add_parser("pending", help="messages waiting for dashpi-ops to send")
+    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_pending)
+
+    a = sub.add_parser("ack", help="report a message as sent (or --failed)")
+    a.add_argument("id", type=int)
+    a.add_argument("--failed", metavar="ERROR", help="it could not be sent; offered again later")
+    a.set_defaults(func=cmd_ack)
+
+    st = sub.add_parser("status", help="what was sent for which gameweek, and the outbox")
+    st.add_argument("--json", action="store_true")
+    st.set_defaults(func=cmd_status)
+
     args = ap.parse_args(argv)
     try:
         cfg = load_config(args.config)
     except ConfigError as e:
         print(f"config: {e}", file=sys.stderr)
         return 2
-    setup_logging(cfg, to_file=args.cmd in ("compile", "backtest"), verbose=args.verbose)
+    setup_logging(cfg, to_file=args.cmd in ("compile", "backtest", "run", "digest"), verbose=args.verbose)
     try:
         return args.func(cfg, args)
     except ConfigError as e:

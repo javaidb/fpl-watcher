@@ -1,0 +1,22 @@
+[Unit]
+Description=fpl-watcher: gameweek summary before each FPL deadline, and a recheck for late changes
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=fpl-watcher
+Group=fpl-watcher
+Environment=FPL_WATCHER_CONFIG=/etc/fpl-watcher/config.yaml
+Environment=PYTHONUNBUFFERED=1
+StateDirectory=fpl-watcher
+LogsDirectory=fpl-watcher
+# Hourly, but it only compiles inside notify.preview_hours / final_hours of a deadline.
+# The messages go to the outbox; dashpi-fpl (dashpi-ops) sends them.
+ExecStart=/opt/fpl-watcher/.venv/bin/fpl-watcher run
+TimeoutStartSec=15min
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

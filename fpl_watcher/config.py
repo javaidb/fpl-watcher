@@ -64,6 +64,16 @@ class TeamSettings:
 
 
 @dataclass
+class NotifySettings:
+    """When `fpl-watcher run` writes phone summaries, and how long the outbox keeps them (`notify:`)."""
+    preview_hours: float = 24.0           # the gameweek summary goes out this long before the deadline
+    final_hours: float = 2.0              # recheck this long before: an alert only if the advice changed
+    max_attempts: int = 5                 # a message that failed to send this often is dropped
+    max_age_hours: float = 48.0           # ... and so is one this old
+    max_chars: int = 3800                 # one phone message (ntfy takes 4,096 bytes)
+
+
+@dataclass
 class Config:
     data_dir: Path = Path("data")
     log_dir: Path = Path("logs")
@@ -79,6 +89,7 @@ class Config:
 
     suggest: SuggestSettings = field(default_factory=SuggestSettings)
     teams: TeamSettings = field(default_factory=TeamSettings)
+    notify: NotifySettings = field(default_factory=NotifySettings)
 
     @property
     def snapshot_dir(self) -> Path:
@@ -87,6 +98,10 @@ class Config:
     @property
     def cache_dir(self) -> Path:
         return self.data_dir / "cache"
+
+    @property
+    def state_dir(self) -> Path:
+        return self.data_dir / "state"
 
 
 @dataclass
@@ -143,6 +158,11 @@ def load_config(path: str | None = None) -> Config:
     if cfg.suggest.fixture_model not in ("ratings", "fdr"):
         raise ConfigError("suggest.fixture_model must be ratings or fdr")
     cfg.teams = parse_section(TeamSettings(), raw.get("teams") or {}, "teams")
+    cfg.notify = parse_section(NotifySettings(), raw.get("notify") or {}, "notify")
+    if not 0 <= cfg.notify.final_hours < cfg.notify.preview_hours:
+        raise ConfigError("notify.final_hours must be at least 0 and less than notify.preview_hours")
+    if cfg.notify.max_chars < 500:
+        raise ConfigError("notify.max_chars must be at least 500")
     return cfg
 
 

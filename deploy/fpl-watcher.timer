@@ -1,0 +1,11 @@
+[Unit]
+Description=Run fpl-watcher every hour (it acts only near an FPL deadline)
+
+[Timer]
+OnBootSec=3min
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

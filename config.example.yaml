@@ -4,7 +4,7 @@
 
 paths:
   data_dir: data                         # snapshots/ and the API cache (on the Pi: /var/lib/fpl-watcher)
-  log_dir: logs                          # fpl-watcher.log, rotated at 1 MB, 5 kept
+  log_dir: logs                          # fpl-watcher.log, rotated at 1 MB, 5 kept (on the Pi: /var/log/fpl-watcher)
   profile: me.yaml                       # the personal file; relative to this config file
 
 api:
@@ -53,3 +53,10 @@ teams:                                   # the team strength model (form, rating
   half_life: 10                          # a match 10 matches ago counts half as much
   prior_matches: 2                       # every team starts with 2 average matches (steadies early season)
   iterations: 25
+
+notify:                                  # `fpl-watcher run` (hourly timer) and the phone messages
+  preview_hours: 24                      # the gameweek summary is queued this long before the deadline
+  final_hours: 2                         # recheck then: an alert only if transfers, captain, XI or flags moved
+  max_attempts: 5                        # dashpi-fpl gives up on a message after this many failed sends
+  max_age_hours: 48                      # ... or once it is this old
+  max_chars: 3800                        # per message, in UTF-8 bytes (ntfy's limit is 4,096)

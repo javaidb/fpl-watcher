@@ -2,11 +2,12 @@
 
 The Raspberry Pi's **Fantasy Premier League** watcher, next to edgar-watcher and dashpi-ops.
 Before each gameweek it compiles my team, its fixtures and difficulty, and my leagues into one
-snapshot, then suggests transfers, a lineup and a captain. A later phase will send that to the
-phone through dashpi-ops' ntfy.
+snapshot, then suggests transfers, a lineup and a captain, and queues a phone summary that
+dashpi-ops sends through ntfy.
 
 **Phase 1:** the query side: the snapshot. **Phase 2:** suggestions: transfers (or roll),
-lineup, captain and rival notes. Not yet: notifications and the systemd timer.
+lineup, captain and rival notes. **Phase 3:** running on the Pi: an hourly timer that acts near each
+deadline, phone-sized messages, and an outbox for dashpi-ops (see *On the Pi*).
 
 **Private repo, no personal data in it.** The team id, leagues and rivals live in `me.yaml`, which is
 gitignored (see *Personal file*).
@@ -134,7 +135,7 @@ the price history of about 200 players (a few minutes at 1 request a second); it
 |---|---|---|
 | `config.yaml` | behaviour: paths, API rate and cache, horizon. Template `config.example.yaml` | no |
 | `me.yaml` | personal: `entry_id`, `leagues`, `rivals`. Template `me.example.yaml` | **never** |
-| `data/` | `snapshots/`, `cache/` (bootstrap-static and fixtures for 30 min; `live/` per gameweek, kept once final; `picks/` and `players/` for the backtest), `backtest/` | no |
+| `data/` | `state/` (`schedule.json`: what was done for which gameweek; `outbox.json`: the phone messages), `snapshots/`, `cache/` (bootstrap-static and fixtures for 30 min; `live/` per gameweek, kept once final; `picks/` and `players/` for the backtest), `backtest/` | no |
 | `logs/` | `fpl-watcher.log`, rotated at 1 MB | no |
 
 Lookup order: config: `-c`, `$FPL_WATCHER_CONFIG`, `/etc/fpl-watcher/config.yaml`, `./config.yaml`.
@@ -162,14 +163,114 @@ fpl-watcher compile --json          # print the snapshot instead
 fpl-watcher compile --gw 20 --no-save --refresh
 fpl-watcher show                    # the latest saved snapshot (or --gw N)
 fpl-watcher -v compile              # with debug logging
+fpl-watcher digest                  # the phone messages, from the snapshot if fresh (--refresh to compile)
+fpl-watcher run                     # the timer's job (see On the Pi); --now 2026-12-18T12:00Z to try a time
+fpl-watcher status                  # what was sent for which gameweek, and the outbox
 python -m pytest -q
 ```
+
+## On the Pi
+
+### What runs when
+
+`fpl-watcher.timer` runs `fpl-watcher run` every hour. FPL deadlines move (Friday evening, Saturday
+morning, midweek), so it works from the next deadline in bootstrap-static rather than a fixed time:
+
+| When | What `run` does |
+|---|---|
+| more than 24 h before the deadline | nothing: one cached API read, no compile |
+| first run inside 24 h | compiles (fresh data), saves the snapshot, queues **two messages**: the gameweek (transfers, captain, XI, bench, flags, chips) and the leagues (positions, rivals, who owns the suggested players) |
+| first run inside 2 h | compiles again and queues an **alert only if the advice moved**: a new injury flag or a change in one, a player fit again, different transfers, captain or vice, or XI |
+| after that | nothing until the next gameweek |
+
+If the Pi was off through the 24-hour window, the summary goes out on the first run inside 2 hours
+and counts as the recheck too. `data/state/schedule.json` records what was done, so reruns never
+repeat a message. The hours are `notify.preview_hours` and `notify.final_hours`.
+
+### The contract with dashpi-ops
+
+fpl-watcher never talks to ntfy. Like edgar-watcher, it queues; dashpi-ops sends. Both commands
+below run as the `fpl-watcher` user (`runuser -u fpl-watcher -- /opt/fpl-watcher/.venv/bin/fpl-watcher ...`),
+so the files stay theirs.
+
+| Command | For | Prints |
+|---|---|---|
+| `fpl-watcher pending --json` | dashpi-fpl, every few minutes | `{"messages": [{id, gw, kind, key, title, message, priority, tags, attempts, ...}]}` |
+| `fpl-watcher ack ID` / `ack ID --failed "error"` | dashpi-fpl, after each send | `ID sent`; a failed one is offered again, up to 5 tries within 48 h |
+| `fpl-watcher digest --json [--part gameweek\|leagues] [--refresh]` | the phone command `fpl` | `{"generated_at", "messages": [...]}` now, without the outbox; recompiles if the saved snapshot isn't for the next deadline or is over 6 h old |
+
+`title` may hold non-ASCII text (`·`, accented names): send it RFC 2047-encoded, as dashpi-edgar does.
+Each `message` is under 3,800 bytes.
+
+### Install
+
+Run these one at a time. Assumes the Pi from dashpi-ops (Python 3.11+).
+
+1. Code and its Python:
+   ```bash
+   sudo git clone <this repo> /opt/fpl-watcher     # private: a read-only deploy key, as for edgar-watcher
+   ```
+   ```bash
+   sudo python3 -m venv /opt/fpl-watcher/.venv
+   ```
+   ```bash
+   sudo /opt/fpl-watcher/.venv/bin/pip install "/opt/fpl-watcher[dev]"
+   ```
+   ```bash
+   sudo /opt/fpl-watcher/.venv/bin/python -m pytest -q -p no:cacheprovider /opt/fpl-watcher/tests
+   ```
+2. A user to run it:
+   ```bash
+   sudo useradd --system --no-create-home --shell /usr/sbin/nologin fpl-watcher
+   ```
+3. Settings (copy `me.yaml` over from the PC; it never goes through git):
+   ```bash
+   sudo install -d -m 750 -o root -g fpl-watcher /etc/fpl-watcher
+   ```
+   ```bash
+   sudo install -m 640 -o root -g fpl-watcher /opt/fpl-watcher/config.example.yaml /etc/fpl-watcher/config.yaml
+   ```
+   ```bash
+   sudo install -m 640 -o root -g fpl-watcher ~/me.yaml /etc/fpl-watcher/me.yaml
+   ```
+   ```bash
+   sudo nano /etc/fpl-watcher/config.yaml
+   ```
+   Under `paths:` set `data_dir: /var/lib/fpl-watcher` and `log_dir: /var/log/fpl-watcher`
+   (`profile: me.yaml` already points at `/etc/fpl-watcher/me.yaml`).
+4. Data and log folders (systemd also makes them, but the phone commands may run first):
+   ```bash
+   sudo install -d -m 750 -o fpl-watcher -g fpl-watcher /var/lib/fpl-watcher /var/log/fpl-watcher
+   ```
+5. Check it works as that user (about a minute: it fetches the season so far):
+   ```bash
+   sudo runuser -u fpl-watcher -- /opt/fpl-watcher/.venv/bin/fpl-watcher digest --refresh
+   ```
+6. The timer:
+   ```bash
+   sudo install -m 644 /opt/fpl-watcher/deploy/fpl-watcher.service /opt/fpl-watcher/deploy/fpl-watcher.timer /etc/systemd/system/
+   ```
+   ```bash
+   sudo systemctl daemon-reload
+   ```
+   ```bash
+   sudo systemctl enable --now fpl-watcher.timer
+   ```
+
+### Checking on it
+
+| Command | Shows |
+|---|---|
+| `systemctl list-timers fpl-watcher.timer` | the next run |
+| `journalctl -u fpl-watcher -n 20` | the last runs: `GW16 waiting, next step at ...`, `preview, queued [1, 2]`, `unchanged` |
+| `sudo runuser -u fpl-watcher -- /opt/fpl-watcher/.venv/bin/fpl-watcher status` | what was sent for which gameweek, and the outbox |
+| `/var/log/fpl-watcher/fpl-watcher.log` | the detail, rotated at 1 MB |
 
 ## Layout
 
 ```
 fpl_watcher/
-  cli.py       fpl-watcher compile | show
+  cli.py       fpl-watcher compile | show | backtest | run | digest | pending | ack | status
   config.py    config.yaml and the personal me.yaml
   api.py       public FPL API: rate limit, retries, on-disk cache
   compile.py   fetch (gather) and build the snapshot (build_snapshot, no network)
@@ -179,6 +280,10 @@ fpl_watcher/
   transfers.py selling prices; the transfer search; roll or use
   suggest.py   puts them together into snapshot["suggestions"], with rival notes
   report.py    snapshot -> plain text
+  digest.py    snapshot -> phone messages; what changed in the advice
+  runner.py    the compile pipeline, and `run`: what to do given the next deadline
+  outbox.py    messages waiting for dashpi-ops, with acks and retries
   backtest.py  replays past deadlines and scores the advice
+deploy/        fpl-watcher.service + .timer (hourly)
 tests/         fake FPL data in conftest.py; no real names or ids
 ```

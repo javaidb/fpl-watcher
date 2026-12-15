@@ -222,7 +222,7 @@ It replays the backtest twice, so the first run takes a few minutes.
 |---|---|---|
 | `config.yaml` | behaviour: paths, API rate and cache, horizon. Template `config.example.yaml` | no |
 | `me.yaml` | personal: `entry_id`, `leagues`, `rivals`. Template `me.example.yaml` | **never** |
-| `data/` | `state/` (`schedule.json`: what was done for which gameweek; `outbox.json`: the phone messages), `cache/` (bootstrap-static and fixtures for 30 min; under `seasons/2026-27/`: `live/` per gameweek, kept once final, and `picks/` and `players/` for the backtest; a new season's arrival removes the earlier seasons' folders, since gameweek numbers start again), `snapshots/` (earlier seasons' move into `snapshots/<season>/`), `backtest/` | no |
+| `data/` | `state/` (`schedule.json`: what was done for which gameweek; `outbox.json`: the phone messages), `cache/` (bootstrap-static and fixtures for 30 min; under `seasons/2026-27/`: `live/` per gameweek, kept once final, and `picks/` and `players/` for the backtest; a new season's arrival removes the earlier seasons' folders, since gameweek numbers start again), `cards/` (the last 3 gameweek pictures), `snapshots/` (earlier seasons' move into `snapshots/<season>/`), `backtest/` | no |
 | `logs/` | `fpl-watcher.log`, rotated at 1 MB | no |
 
 Lookup order: config: `-c`, `$FPL_WATCHER_CONFIG`, `/etc/fpl-watcher/config.yaml`, `./config.yaml`.
@@ -251,6 +251,7 @@ fpl-watcher compile --gw 20 --no-save --refresh
 fpl-watcher show                    # the latest saved snapshot (or --gw N)
 fpl-watcher -v compile              # with debug logging
 fpl-watcher digest                  # the phone messages, from the snapshot if fresh (--refresh to compile)
+fpl-watcher card                    # draw the latest snapshot as the phone's picture; prints its path
 fpl-watcher run                     # the timer's job (see On the Pi); --now 2026-12-18T12:00Z to try a time
 fpl-watcher status                  # what was sent for which gameweek, and the outbox
 fpl-watcher backtest                # replay past deadlines (see Backtest)
@@ -284,12 +285,20 @@ so the files stay theirs.
 
 | Command | For | Prints |
 |---|---|---|
-| `fpl-watcher pending --json` | dashpi-fpl, every few minutes | `{"messages": [{id, gw, kind, key, title, message, priority, tags, attempts, ...}]}` |
+| `fpl-watcher pending --json` | dashpi-fpl, every few minutes | `{"messages": [{id, gw, kind, key, title, message, priority, tags, attempts, image?, caption?, ...}]}` |
 | `fpl-watcher ack ID` / `ack ID --failed "error"` | dashpi-fpl, after each send | `ID sent`; a failed one is offered again, up to 5 tries within 48 h |
 | `fpl-watcher digest --json [--part gameweek\|leagues\|elites] [--refresh]` | the phone command `fpl` | `{"generated_at", "messages": [...]}` now, without the outbox; recompiles if the saved snapshot isn't for the next deadline or is over 6 h old |
 
 `title` may hold non-ASCII text (`·`, accented names): send it RFC 2047-encoded, as dashpi-edgar does.
 Each `message` is under 3,800 bytes.
+
+**The picture.** The gameweek message (and the late "advice changed" alert) also has `image`, the
+path of a PNG in `data/cards/`, and `caption`, a few lines to send with it. It shows the suggested
+transfers, a table of where each one's score comes from (projected points, money, elite backing, the
+free transfer or hit it costs), the XI and bench on a pitch, fitness, the elite managers and chips.
+`message` is still the full text: send that if the picture can't be sent. If drawing fails there is
+no `image`. Colours follow the FPL app; the shirts are plain ones in club colours and the font is
+Poppins, since the app's kits, badges and font belong to the Premier League.
 
 ### Install
 
@@ -369,7 +378,7 @@ Run these one at a time. Assumes the Pi from dashpi-ops (Python 3.11+).
 
 ```
 fpl_watcher/
-  cli.py       fpl-watcher compile | show | backtest | elite-study | run | digest | pending | ack | status
+  cli.py       fpl-watcher compile | show | backtest | elite-study | run | digest | card | pending | ack | status
   config.py    config.yaml and the personal me.yaml
   api.py       public FPL API: rate limit, retries, on-disk cache
   compile.py   fetch (gather) and build the snapshot (build_snapshot, no network)
@@ -381,6 +390,7 @@ fpl_watcher/
   elites.py    the elite managers' squads, captains and transfers against the plan
   report.py    snapshot -> plain text
   digest.py    snapshot -> phone messages; what changed in the advice
+  card.py      snapshot -> the gameweek picture (fonts/: Poppins, SIL Open Font License)
   runner.py    the compile pipeline, and `run`: what to do given the next deadline
   outbox.py    messages waiting for dashpi-ops, with acks and retries
   backtest.py  replays past deadlines and scores the advice (optionally with the elite signal)

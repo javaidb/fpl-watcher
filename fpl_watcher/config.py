@@ -144,6 +144,10 @@ class Config:
         return self.data_dir / "cache"
 
     @property
+    def card_dir(self) -> Path:
+        return self.data_dir / "cards"
+
+    @property
     def state_dir(self) -> Path:
         return self.data_dir / "state"
 

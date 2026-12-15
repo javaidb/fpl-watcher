@@ -27,6 +27,8 @@ from .teams import build_model
 
 log = logging.getLogger(__name__)
 
+KEEP_CARDS = 3
+
 
 def make_client(cfg: Config) -> FplClient:
     return FplClient(cfg.api_base_url, max_rps=cfg.max_requests_per_second, timeout=cfg.api_timeout,
@@ -95,6 +97,39 @@ def latest_snapshot(cfg: Config) -> dict | None:
     return json.loads(saved[-1].read_text(encoding="utf-8")) if saved else None
 
 
+def save_card(cfg: Config, snap: dict) -> Path | None:
+    """Draw the snapshot's card to cards/gwNN.png (the last few are kept); None if it has no advice."""
+    from . import card                        # Pillow is only needed here
+    png = card.render(snap)
+    if png is None:
+        return None
+    path = (cfg.card_dir / f"gw{snap['meta']['gameweek']:02d}.png").resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(png)
+    os.replace(tmp, path)
+    for old in sorted(path.parent.glob("gw*.png"), key=lambda p: p.stat().st_mtime)[:-KEEP_CARDS]:
+        old.unlink(missing_ok=True)
+    return path
+
+
+def with_card(cfg: Config, snap: dict, msgs: list[dict]) -> list[dict]:
+    """Attach the card to the gameweek and changes messages. If drawing fails they go out as text."""
+    if not any(m["key"] in ("gameweek", "changes") for m in msgs):
+        return msgs
+    try:
+        path = save_card(cfg, snap)
+        if path is None:
+            return msgs
+        from . import card
+        captions = {"gameweek": card.caption(snap)}
+    except Exception:                         # a picture is never worth losing the message for
+        log.exception("could not draw the card; sending text")
+        return msgs
+    return [{**m, "image": str(path), "caption": captions.get(m["key"], m["message"])}
+            if m["key"] in ("gameweek", "changes") else m for m in msgs]
+
+
 def outbox(cfg: Config) -> Outbox:
     return Outbox(cfg.state_dir / "outbox.json", cfg.notify.max_attempts, cfg.notify.max_age_hours)
 
@@ -150,7 +185,7 @@ def run(cfg: Config, profile: Profile, client: FplClient, now: dt.datetime | Non
         if "preview_at" not in state:
             snap = compile_snapshot(cfg, profile, client, refresh=True)
             save_snapshot(cfg, snap)
-            ids = outbox(cfg).add(digest.messages(snap, s.max_chars), gw, "preview", now)
+            ids = outbox(cfg).add(with_card(cfg, snap, digest.messages(snap, s.max_chars)), gw, "preview", now)
             state.update(preview_at=now.isoformat(timespec="seconds"), advice=digest.advice(snap))
             if now >= final_at:
                 state["final_at"] = state["preview_at"]
@@ -162,7 +197,7 @@ def run(cfg: Config, profile: Profile, client: FplClient, now: dt.datetime | Non
             snap = compile_snapshot(cfg, profile, client, refresh=True)
             save_snapshot(cfg, snap)
             change = digest.changes(state.get("advice") or {}, snap, s.max_chars)
-            ids = outbox(cfg).add([change], gw, "final", now) if change else []
+            ids = outbox(cfg).add(with_card(cfg, snap, [change]), gw, "final", now) if change else []
             state.update(final_at=now.isoformat(timespec="seconds"), advice=digest.advice(snap))
             write_json(path, state)
             return result("final" if change else "unchanged", ids)

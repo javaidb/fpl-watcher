@@ -1,4 +1,4 @@
-"""Command line: fpl-watcher compile | show | backtest | run | digest | pending | ack | status."""
+"""Command line: fpl-watcher compile | show | backtest | run | digest | card | pending | ack | status."""
 from __future__ import annotations
 
 import argparse
@@ -176,9 +176,21 @@ def cmd_digest(cfg, args) -> int:
     if args.part:
         msgs = [m for m in msgs if m["key"] == args.part]
     if args.json:
+        msgs = runner.with_card(cfg, snap, msgs)
         _print(json.dumps({"generated_at": snap["meta"]["generated_at"], "messages": msgs}, ensure_ascii=False))
     else:
         _print("\n\n".join(f"[{m['title']}]\n{m['message']}" for m in msgs))
+    return 0
+
+
+def cmd_card(cfg, args) -> int:
+    """Draw the latest snapshot's card and print where it is."""
+    snap = latest_snapshot(cfg)
+    path = runner.save_card(cfg, snap) if snap else None
+    if path is None:
+        print("no snapshot with suggestions; run `fpl-watcher compile`", file=sys.stderr)
+        return 1
+    _print(str(path))
     return 0
 
 
@@ -276,6 +288,9 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--part", choices=["gameweek", "leagues", "elites"], help="only this message")
     d.add_argument("--json", action="store_true")
     d.set_defaults(func=cmd_digest)
+
+    cd = sub.add_parser("card", help="draw the latest snapshot as the phone's picture; prints its path")
+    cd.set_defaults(func=cmd_card)
 
     p = sub.add_parser("pending", help="messages waiting for dashpi-ops to send")
     p.add_argument("--limit", type=int, default=10)

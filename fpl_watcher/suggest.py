@@ -90,6 +90,10 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
             "elite": round(o.elite - base.elite, 1), "marginal": round(o.marginal, 1),
             "bank_after": _m(o.bank), "next_ft": o.next_ft, "score": round(o.score, 2),
             "eligible": n in adv["eligible"],
+            # the same score, transfer by transfer: ft is what the free transfer was worth if kept
+            "steps": [{"out": elements[st["move"].out]["web_name"], "in": elements[st["move"].into]["web_name"],
+                       **{k: round(st[k], 2) for k in ("points", "money", "elite", "ft", "hit", "net")}}
+                      for st in search.steps(o.moves, ft)],
         }
 
     choice = adv["choice"]

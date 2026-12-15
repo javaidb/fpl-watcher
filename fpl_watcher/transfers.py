@@ -132,6 +132,34 @@ class Search:
         pts, money, elite = self.parts(squad, bank)
         return Option(moves, pts + money + elite, bank, pts, money, elite)
 
+    def steps(self, moves: list[Move], free_transfers: int | None) -> list[dict]:
+        """An option's score, transfer by transfer, the most valuable first. Each step is what that
+        transfer adds on top of the ones before it, so the steps sum to the option's whole score.
+        The bank may dip below 0 part-way: FPL takes the transfers together."""
+        s, squad, bank, left, out = self.s, list(self.squad), self.bank, list(moves), []
+
+        def after(m: Move):
+            new = [m.into if p == m.out else p for p in squad]
+            money = bank + self._sell(m.out) - self.elements[m.into]["now_cost"]
+            return new, money, self.parts(new, money)
+
+        now = self.parts(squad, bank)
+        while left:
+            m = max(left, key=lambda m: sum(after(m)[2]))
+            left.remove(m)
+            squad, bank, parts = after(m)
+            hit = ft = 0.0
+            if free_transfers is not None:
+                n = len(out)
+                carried = lambda k: min(MAX_FREE_TRANSFERS, max(free_transfers - k, 0) + 1)
+                hit = -s.hit_cost * (n >= free_transfers)
+                ft = s.ft_value * (carried(n + 1) - carried(n))
+            pts, money, elite = (a - b for a, b in zip(parts, now))
+            out.append({"move": m, "points": pts, "money": money, "elite": elite, "ft": ft, "hit": hit,
+                        "net": pts + money + elite + ft + hit})
+            now = parts
+        return out
+
     def _clubs_ok(self, squad: list[int], moves: list[Move]) -> bool:
         """Only the clubs of players coming in are checked: a squad is never blocked by a
         limit it already broke (FPL won't allow that, but bad data shouldn't stop the advice)."""

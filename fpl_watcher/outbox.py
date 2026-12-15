@@ -91,7 +91,8 @@ class Outbox:
                     "id": mid, "gw": gw, "kind": kind, "key": m["key"], "title": m["title"],
                     "message": m["message"], "priority": m["priority"], "tags": m["tags"],
                     "created": _iso(now), "state": "pending", "attempts": 0, "last_error": None,
-                    "closed": None})
+                    "closed": None,
+                    **{k: m[k] for k in ("image", "caption") if m.get(k)}})
                 ids.append(mid)
             write_json(self.path, data)
         return ids

@@ -13,7 +13,7 @@ import datetime as dt
 import logging
 from statistics import mean
 
-from .api import FplClient, FplError
+from .api import FplClient, FplError, season_of
 from .config import Profile, TeamSettings
 from .teams import TeamModel, build_model, fixture_view, teams_section
 
@@ -377,6 +377,7 @@ def build_snapshot(raw: dict, profile: Profile, horizon: int = 5, top_n: int = 5
     return {
         "meta": {
             "generated_at": (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds"),
+            "season": season_of(raw["bootstrap"]),
             "gameweek": target,
             "deadline": ev.get("deadline_time"),
             "horizon": gws,

@@ -4,11 +4,15 @@
 - At most `max_rps` requests per second; 429 and 5xx retried with backoff.
 - bootstrap-static and fixtures are cached on disk for `cache_minutes`: they are large and
   change slowly, and every command needs them.
+- What never changes (a finished gameweek's live data, past picks, player histories) is kept under
+  cache/seasons/<2026-27>/, since gameweek numbers start again every season. When a new season
+  appears in bootstrap-static, the earlier seasons' folders are removed.
 """
 from __future__ import annotations
 
 import json
 import logging
+import shutil
 import time
 from pathlib import Path
 
@@ -23,6 +27,18 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 
 class FplError(Exception):
     pass
+
+
+def season_of(bootstrap: dict) -> str | None:
+    """'2026-27' from the season's first deadline, None if bootstrap has no gameweeks."""
+    deadlines = [e.get("deadline_time") for e in bootstrap.get("events") or [] if e.get("deadline_time")]
+    if not deadlines:
+        return None
+    year = int(min(deadlines)[:4])
+    return f"{year}-{(year + 1) % 100:02d}"
+
+
+LEGACY_DIRS = ("live", "picks", "players")      # before seasons: cache/live/gw01.json etc.
 
 
 class FplClient:
@@ -40,6 +56,7 @@ class FplClient:
         self.sleep = sleep
         self.clock = clock
         self._last = float("-inf")
+        self._season: str | None = None
         self.requests_made = 0
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": f"fpl-watcher/{__version__}",
@@ -102,6 +119,32 @@ class FplClient:
                 log.warning("could not cache %s (%s)", name, e)
         return data
 
+    # ---- seasons --------------------------------------------------------------------------------
+
+    @property
+    def season(self) -> str:
+        """The current season, from bootstrap-static. The first time it is asked for, folders of
+        other seasons (and the pre-season flat layout) are removed."""
+        if self._season is None:
+            self._season = season_of(self.bootstrap()) or "unknown"
+            self._prune()
+        return self._season
+
+    def _prune(self) -> None:
+        if not self.cache_dir:
+            return
+        old = [self.cache_dir / d for d in LEGACY_DIRS]
+        seasons = self.cache_dir / "seasons"
+        if seasons.is_dir():
+            old += [d for d in seasons.iterdir() if d.is_dir() and d.name != self._season]
+        for d in old:
+            if d.is_dir():
+                log.info("removing %s: not season %s", d, self._season)
+                shutil.rmtree(d, ignore_errors=True)
+
+    def _season_file(self, sub: str, name: str) -> Path | None:
+        return self.cache_dir / "seasons" / self.season / sub / f"{name}.json" if self.cache_dir else None
+
     # ---- endpoints ------------------------------------------------------------------------------
 
     def bootstrap(self, refresh: bool = False) -> dict:
@@ -113,7 +156,7 @@ class FplClient:
     def event_live(self, gw: int, final: bool) -> dict:
         """Every player's stats for one gameweek. Once a GW is final (all its matches confirmed)
         it never changes, so it is kept for good; until then it's cached like bootstrap."""
-        file = self.cache_dir / "live" / f"gw{gw:02d}.json" if self.cache_dir else None
+        file = self._season_file("live", f"gw{gw:02d}")
         if file and file.is_file():
             try:
                 stored = json.loads(file.read_text(encoding="utf-8"))
@@ -134,8 +177,8 @@ class FplClient:
         return data
 
     def _stored(self, sub: str, name: str, fetch, keep) -> dict:
-        """A JSON file under cache/<sub>/ kept as long as keep(data) says it's still good."""
-        file = self.cache_dir / sub / f"{name}.json" if self.cache_dir else None
+        """A JSON file under cache/seasons/<season>/<sub>/ kept as long as keep(data) says it's still good."""
+        file = self._season_file(sub, name)
         if file and file.is_file():
             try:
                 data = json.loads(file.read_text(encoding="utf-8"))

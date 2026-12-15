@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,7 +48,42 @@ def snapshot_path(cfg: Config, gw: int) -> Path:
     return cfg.snapshot_dir / f"gw{gw:02d}.json"
 
 
+def snapshot_season(snap: dict) -> str | None:
+    """meta.season; older snapshots have none, so it comes from the deadline (seasons start in August)."""
+    meta = snap.get("meta") or {}
+    if meta.get("season"):
+        return meta["season"]
+    try:
+        d = dt.datetime.fromisoformat(meta["deadline"].replace("Z", "+00:00"))
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+    year = d.year if d.month >= 7 else d.year - 1
+    return f"{year}-{(year + 1) % 100:02d}"
+
+
+def archive_other_seasons(cfg: Config, season: str | None) -> list[Path]:
+    """Move snapshots of earlier seasons into snapshots/<season>/, so gw01.json of a new season
+    doesn't overwrite last season's and `show`/`digest` never take last season's gw38 for the latest."""
+    moved = []
+    if not season:
+        return moved
+    for path in sorted(cfg.snapshot_dir.glob("gw*.json")):
+        try:
+            other = snapshot_season(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+        if other and other != season:
+            dest = cfg.snapshot_dir / other / path.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(path, dest)
+            moved.append(dest)
+    if moved:
+        log.info("archived %d snapshot(s) of earlier seasons", len(moved))
+    return moved
+
+
 def save_snapshot(cfg: Config, snap: dict) -> Path:
+    archive_other_seasons(cfg, snapshot_season(snap))
     path = snapshot_path(cfg, snap["meta"]["gameweek"])
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, snap)

@@ -135,7 +135,7 @@ the price history of about 200 players (a few minutes at 1 request a second); it
 |---|---|---|
 | `config.yaml` | behaviour: paths, API rate and cache, horizon. Template `config.example.yaml` | no |
 | `me.yaml` | personal: `entry_id`, `leagues`, `rivals`. Template `me.example.yaml` | **never** |
-| `data/` | `state/` (`schedule.json`: what was done for which gameweek; `outbox.json`: the phone messages), `snapshots/`, `cache/` (bootstrap-static and fixtures for 30 min; `live/` per gameweek, kept once final; `picks/` and `players/` for the backtest), `backtest/` | no |
+| `data/` | `state/` (`schedule.json`: what was done for which gameweek; `outbox.json`: the phone messages), `cache/` (bootstrap-static and fixtures for 30 min; under `seasons/2026-27/`: `live/` per gameweek, kept once final, and `picks/` and `players/` for the backtest; a new season's arrival removes the earlier seasons' folders, since gameweek numbers start again), `snapshots/` (earlier seasons' move into `snapshots/<season>/`), `backtest/` | no |
 | `logs/` | `fpl-watcher.log`, rotated at 1 MB | no |
 
 Lookup order: config: `-c`, `$FPL_WATCHER_CONFIG`, `/etc/fpl-watcher/config.yaml`, `./config.yaml`.

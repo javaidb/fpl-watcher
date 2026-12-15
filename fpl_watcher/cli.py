@@ -93,7 +93,7 @@ def cmd_backtest(cfg, args) -> int:
         return 1
     result = bt.replay(inp, gws, cfg.suggest, cfg.teams, client=client, transfers=not args.no_transfers)
     log.info("backtest GW%s-%s: %d requests", gws[0], gws[-1], client.requests_made)
-    path = cfg.data_dir / "backtest" / f"gw{gws[0]:02d}-gw{gws[-1]:02d}.json"
+    path = cfg.data_dir / "backtest" / f"{client.season}-gw{gws[0]:02d}-gw{gws[-1]:02d}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     _print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else bt.render(result))

@@ -64,7 +64,8 @@ def record_for(entry_id: int, name: str, history: dict, transfers: list, picks: 
     return {"name": name, "history": history, "transfers": transfers, "picks": picks}
 
 
-def tally_as_of(records: dict[int, dict], g: int, es: EliteSettings, elements: dict[int, dict]) -> Tally | None:
+def tally_as_of(records: dict[int, dict], g: int, es: EliteSettings, elements: dict[int, dict],
+                live: dict | None = None) -> Tally | None:
     """The elite signal as it stood at gameweek g's deadline: squads going into g (before a Free Hit
     in g-1), captains at g-1, transfers made before g."""
     raw = {}
@@ -79,7 +80,8 @@ def tally_as_of(records: dict[int, dict], g: int, es: EliteSettings, elements: d
                 "chips": [c for c in r["history"].get("chips") or [] if c["event"] < g]}
         raw[mid] = {"name": r["name"], "history": hist, "picks": prev, "picks_gw": g - 1, "squad": squad,
                     "transfers": [t for t in r["transfers"] if (t.get("event") or 0) < g]}
-    return tally({"elites": raw}, es, g, elements) if raw else None
+    live_before = {k: v for k, v in (live or {}).items() if int(k) < g}
+    return tally({"elites": raw, "live": live_before}, es, g, elements) if raw else None
 
 
 # ---- strategy ------------------------------------------------------------------------------------

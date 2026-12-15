@@ -247,7 +247,12 @@ def elite_lines(e: dict) -> dict[str, list[str]]:
         out["picks"].append(f"{x['name']} ({x['team']} {x['position']} £{x['cost']:.1f}m) {', '.join(why)}: {verdict}{flag}")
     for m in e["managers"]:
         chip = f" [{m['chip']}]" if m["chip"] else ""
-        out["managers"].append(f"{m['name']}: {_rank(m['rank'])}, GW{m['gw']} {m['gw_points']} pts, C {m['captain']}{chip}")
+        rec = ""
+        if m.get("weight") is not None:
+            tg = (f", transfers {m['transfer_gain']:+.1f} each ({m['transfers_judged']})"
+                  if m.get("transfer_gain") is not None else "")
+            rec = f" · weight {m['weight']:.2f}{tg}"
+        out["managers"].append(f"{m['name']}: {_rank(m['rank'])}, GW{m['gw']} {m['gw_points']} pts, C {m['captain']}{chip}{rec}")
     return out
 
 

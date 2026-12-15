@@ -70,6 +70,7 @@ elites:                                  # a second opinion: well-known managers
   min_owners: 3                          # a player they back: owned by 3+ of them ...
   min_net_buys: 2                        # ... or bought (net of sales) by 2+ lately
   max_suggestions: 6
+  track_record: 0.5                      # weight each by what their transfers gained this season (0: equal)
   managers:                              # public team ids (fantasy.premierleague.com/entry/<id>/history)
     - {id: 53517, name: Ben Crellin}
     - {id: 179777, name: Tom Dollimore}

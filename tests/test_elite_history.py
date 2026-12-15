@@ -73,3 +73,43 @@ def test_analyse_and_render():
     assert a["chips"] == [{"name": "freehit", "gw": 4, "count": 2}]
     text = render(a)
     assert "transfers a week" in text and "freehit GW4×2" in text and "you" in text
+
+
+def test_transfer_record_counts_finished_windows_only():
+    from fpl_watcher.elites import transfer_record
+    r = record()
+    # GW3's buy (+12) is judged once GW5 is over; GW6's two need GW8; GW4 was a Free Hit
+    assert transfer_record(r["transfers"], r["history"], POINTS, 6) == (12, 1)
+    assert transfer_record(r["transfers"], r["history"], POINTS, 5) == (0, 0)
+    total, n = transfer_record(r["transfers"], r["history"], POINTS, 9)
+    assert n == 3 and total == 12 - 4                       # GW6's hit comes off
+
+
+def test_track_records_weights():
+    from fpl_watcher.elites import track_records
+    es = EliteSettings(track_record=0.5)
+    hist = {1: {"current": []}, 2: {"current": []}, 3: {"current": []}}
+    gains = {1: (40.0, 5), 2: (20.0, 5), 3: (0.0, 5)}       # +4, +2, 0 a transfer after shrinking
+    w = {m: r["weight"] for m, r in track_records(hist, es, gains).items()}
+    assert w[1] > w[2] > w[3] and abs(sum(w.values()) / 3 - 1) < 1e-3 and w[2] == 1.0
+    # 0 switches it off; without any transfers judged, everyone counts the same
+    assert {r["weight"] for r in track_records(hist, EliteSettings(track_record=0), gains).values()} == {1.0}
+    assert {r["weight"] for r in track_records(hist, es, {m: (0.0, 0) for m in hist}).values()} == {1.0}
+
+
+def test_weighted_backing():
+    from fpl_watcher.elites import tally
+    es = EliteSettings(track_record=1.0, track_shrink_transfers=0)
+    good, bad = record(), record()
+    bad = {**bad, "transfers": [{**t, "element_in": t["element_out"], "element_out": t["element_in"]}
+                                for t in bad["transfers"]]}       # the same moves backwards: -12
+    raw = {"elites": {}, "live": {g: {"elements": [{"id": i, "stats": {"total_points": p}} for i, p in pts.items()]}
+                                  for g, pts in POINTS.items() if g < 6}}
+    for mid, r, own in ((1, good, 20), (2, bad, 21)):
+        squad = picks([own if i == 4 else i for i in SQUAD], 8)
+        raw["elites"][mid] = {"name": str(mid), "history": r["history"], "picks": squad, "picks_gw": 5,
+                              "squad": squad, "transfers": r["transfers"]}
+    t = tally(raw, es, 6, ELEMENTS)
+    assert t.owners[20] == t.owners[21] == 1                # head counts unchanged
+    assert t.backing(20) > t.backing(21)                     # the better transfer record counts for more
+    assert [m["weight"] for m in t.managers if m["id"] == 1][0] > 1

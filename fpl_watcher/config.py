@@ -92,6 +92,18 @@ class EliteSettings:
     min_owners: int = 3                   # an elite pick: owned by at least this many of them ...
     min_net_buys: int = 2                 # ... or bought (net of sales) by at least this many lately
     max_suggestions: int = 6
+    # Track record: each manager's say in the signal (ownership, buys, captaincy) is weighted by
+    #   1 + track_record x z, clipped to 0.25-2 and scaled to average 1, where z mixes three scores,
+    #   each against the group: what their transfers gained this season, their points per GW this
+    #   season, and their past 3 seasons' finishing ranks. Recomputed at every compile.
+    track_record: float = 0.5             # 0: every manager counts the same
+    track_transfer_share: float = 1.0
+    track_season_share: float = 0.0
+    track_past_share: float = 0.0
+    track_shrink_gws: float = 5.0         # points/GW pulled to the group's as if this many more
+                                          # average gameweeks had been played
+    track_shrink_transfers: float = 5.0   # gain per transfer pulled to 0 as if this many more
+                                          # transfers had gained nothing
 
 
 @dataclass

@@ -145,6 +145,17 @@ at the last deadline, and their transfers (3–4 requests each, about 30 s for 1
   bought and sold again cancels, Free Hit weeks don't count).
 - **Leans the transfer score** toward players they own and are buying (`elite_weight`), and the
   captain toward their choice (`elite_captain_weight`).
+- **Weights each manager by track record**, recomputed at every compile, so it moves each gameweek.
+  The measure is what their own transfers have gained this season: in-player minus out-player
+  actual points over the transfer's GW and the next 2, minus hits. Wildcard and Free Hit weeks are
+  left out. It's scored against the group and pulled toward 0 while few transfers are judged.
+  Weight = 1 + 0.5 × that score (`track_record`), clipped to 0.25–2 and scaled so the 10 average 1.
+  Only the scoring uses it; the counts shown ("owned 7/10") stay head counts. Each manager's
+  weight is in the report. Tested on the replay: weighting by this season's points did worse (+172
+  against +206 equal), and past seasons' ranks and the transfer record made no difference (+203 to
+  +205). The ten mostly agree, so reweighting them changes little. The transfer record is on because
+  it costs nothing and follows who is picking well now; set `track_record: 0` to count everyone
+  equally, or use `track_season_share` and `track_past_share` for the other measures.
 - **Suggests their picks you don't have**: owned by 3+ of them (`min_owners`) or net-bought by 2+
   (`min_net_buys`), up to 6. Each gets the best single swap from your squad after the planned
   transfers, scored like any transfer (points, money, elite backing).

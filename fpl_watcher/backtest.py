@@ -292,7 +292,7 @@ def replay(inp: Inputs, gws: list[int], s: SuggestSettings, ts: TeamSettings,
         t = None
         if elites:
             from .elite_history import tally_as_of
-            t = tally_as_of(elites, g, es, by_id)
+            t = tally_as_of(elites, g, es, by_id, inp.live)
 
         # Captain and XI, from the squad you actually fielded in g
         mine = inp.picks.get(g)

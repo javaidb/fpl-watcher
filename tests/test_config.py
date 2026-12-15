@@ -25,6 +25,8 @@ def test_parse_profile_bad(raw):
 def test_load_profile_missing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("FPL_WATCHER_PROFILE", raising=False)
+    # Only the relative default: the real /etc/fpl-watcher/me.yaml exists on the Pi
+    monkeypatch.setattr("fpl_watcher.config.DEFAULT_PROFILE_PATHS", ["me.yaml"])
     with pytest.raises(ConfigError, match="me.example.yaml"):
         load_profile(Config())
 

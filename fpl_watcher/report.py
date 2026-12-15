@@ -56,6 +56,9 @@ def render(snap: dict, teams_shown: int = 6) -> str:
     if snap.get("suggestions"):
         out.append("")
         out.extend(render_suggestions(snap["suggestions"]))
+        if snap["suggestions"].get("elites"):
+            out.append("")
+            out.extend(render_elites(snap["suggestions"]["elites"]))
 
     horizon = [str(g) for g in meta["horizon"]]
     out.append("")
@@ -181,6 +184,66 @@ def render_suggestions(sg: dict) -> list[str]:
         if n["not_owned_by"]:
             parts.append("not owned by " + ", ".join(n["not_owned_by"]))
         out.append(f"  Rivals, {n['player']} ({n['role']}): " + "; ".join(parts))
+    return out
+
+
+def _of(x: dict, n: int) -> str:
+    return f"{x['name']} {x['owners']}/{n}"
+
+
+def elite_lines(e: dict) -> dict[str, list[str]]:
+    """The elite comparison in pieces, shared by the terminal report and the phone digest."""
+    n, v = e["count"], e["validation"]
+    out: dict[str, list[str]] = {"check": [], "selling": [], "trend": [], "picks": [], "managers": []}
+    cap = v["captain"]
+    if cap:
+        top = e["captaincy"][0] if e["captaincy"] else None
+        alt = f" (most: {top['name']} {top['count']})" if top and top["name"] != cap["name"] else ""
+        out["check"].append(f"Captain {cap['name']}: captained by {cap['captained']}/{n}, owned by {cap['owners']}/{n}{alt}")
+    if v["transfers_in"]:
+        out["check"].append("Your buys: " + ", ".join(
+            _of(x, n) + (f" (bought by {x['bought']})" if x["bought"] else "") + (f" (sold by {x['sold']})" if x["sold"] else "")
+            for x in v["transfers_in"]))
+        out["check"].append("Your sales: " + ", ".join(
+            _of(x, n) + (f" (sold by {x['sold']})" if x["sold"] else "") for x in v["transfers_out"]))
+    selling = [x for x in v["squad"] if x["sold"]]
+    if selling:
+        out["selling"].append("They're selling, you have: " + ", ".join(
+            f"{x['name']} (sold by {x['sold']}, owned {x['owners']}/{n})" for x in selling))
+    none = [x["name"] for x in v["squad"] if not x["owners"]]
+    if none:
+        out["selling"].append("Only you: " + ", ".join(none))
+    act = e["activity"]
+    if act["bought"]:
+        out["trend"].append("Buying: " + ", ".join(f"{x['name']} {x['count']}" for x in act["bought"][:6]))
+    if act["sold"]:
+        out["trend"].append("Selling: " + ", ".join(f"{x['name']} {x['count']}" for x in act["sold"][:6]))
+    for x in e["suggestions"]:
+        why = [f"owned {x['owners']}/{n}"] + ([f"bought by {x['bought']}"] if x["bought"] else []) \
+            + ([f"sold by {x['sold']}"] if x["sold"] else [])
+        if x["swap"]:
+            sw = x["swap"]
+            verdict = f"for {sw['out']} {sw['gain']:+.1f}" + (" (your model agrees)" if sw["gain"] > 0 else "")
+        else:
+            verdict = x["blocked"]
+        flag = f" ⚠ {x['flag']}" if x["flag"] else ""
+        out["picks"].append(f"{x['name']} ({x['team']} {x['position']} £{x['cost']:.1f}m) {', '.join(why)}: {verdict}{flag}")
+    for m in e["managers"]:
+        chip = f" [{m['chip']}]" if m["chip"] else ""
+        out["managers"].append(f"{m['name']}: {_rank(m['rank'])}, GW{m['gw']} {m['gw_points']} pts, C {m['captain']}{chip}")
+    return out
+
+
+def render_elites(e: dict) -> list[str]:
+    parts = elite_lines(e)
+    w = e.get("window")
+    head = f"== ELITE MANAGERS ({e['count']}" + (f"; transfers GW{w[0]}–{w[1]}" if w else "") + ") =="
+    out = [head] + [f"  {x}" for x in parts["check"] + parts["selling"] + parts["trend"]]
+    if parts["picks"]:
+        out.append("  Their picks you don't have (best swap over the horizon, by your projections):")
+        out += [f"    {x}" for x in parts["picks"]]
+    out.append("  Managers:")
+    out += [f"    {x}" for x in parts["managers"]]
     return out
 
 

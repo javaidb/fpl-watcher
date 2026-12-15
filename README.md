@@ -101,6 +101,25 @@ so it rolls when the gain is small, uses transfers that would otherwise be waste
 **Rival notes**: for each player suggested in, and for the captain, which of your rivals own them
 and which don't. Nothing is filtered by it.
 
+**Elite managers** (`elites.py`, `elites:` in `config.yaml`): a second opinion from well-known
+managers' public squads. The list is in `config.example.yaml` (public team ids). For each one it
+reads the squad going into the deadline (the one before a Free Hit), the captain they actually chose
+at the last deadline, and their transfers (3–4 requests each, about 30 s for 10). Then:
+
+- **Checks your plan**: how many of them own and captain your captain, each player you'd buy and
+  sell, and your squad after the transfers; the players you own that they've been selling; the ones
+  only you have.
+- **Shows what they're doing**: net buys and sales over the last 3 gameweeks (`recent_gws`; a player
+  bought and sold again cancels, Free Hit weeks don't count).
+- **Suggests their picks you don't have**: owned by 3+ of them (`min_owners`) or net-bought by 2+
+  (`min_net_buys`), up to 6. Each gets the best single swap from your squad after the planned
+  transfers, scored by your own projections over the horizon: `+0.9 (your model agrees)` or `-1.4`.
+  It never changes the plan.
+
+Their transfers for the coming deadline aren't public until it passes, so "buying" means the
+weeks before. In the summary it is the *Elite managers* section; on the phone, one line in the
+gameweek message (who owns your captain and buys) and an *elites* message of its own.
+
 These are heuristics, not a model trained on outcomes: the summary shows the projections behind
 every suggestion so you can judge them.
 
@@ -179,7 +198,7 @@ morning, midweek), so it works from the next deadline in bootstrap-static rather
 | When | What `run` does |
 |---|---|
 | more than 24 h before the deadline | nothing: one cached API read, no compile |
-| first run inside 24 h | compiles (fresh data), saves the snapshot, queues **two messages**: the gameweek (transfers, captain, XI, bench, flags, chips) and the leagues (positions, rivals, who owns the suggested players) |
+| first run inside 24 h | compiles (fresh data), saves the snapshot, queues **three messages**: the gameweek (transfers, captain, XI, bench, flags, chips), the leagues (positions, rivals, who owns the suggested players) and the elites (their view of your plan, their picks you don't have; only with `elites.managers` set) |
 | first run inside 2 h | compiles again and queues an **alert only if the advice moved**: a new injury flag or a change in one, a player fit again, different transfers, captain or vice, or XI |
 | after that | nothing until the next gameweek |
 
@@ -197,7 +216,7 @@ so the files stay theirs.
 |---|---|---|
 | `fpl-watcher pending --json` | dashpi-fpl, every few minutes | `{"messages": [{id, gw, kind, key, title, message, priority, tags, attempts, ...}]}` |
 | `fpl-watcher ack ID` / `ack ID --failed "error"` | dashpi-fpl, after each send | `ID sent`; a failed one is offered again, up to 5 tries within 48 h |
-| `fpl-watcher digest --json [--part gameweek\|leagues] [--refresh]` | the phone command `fpl` | `{"generated_at", "messages": [...]}` now, without the outbox; recompiles if the saved snapshot isn't for the next deadline or is over 6 h old |
+| `fpl-watcher digest --json [--part gameweek\|leagues\|elites] [--refresh]` | the phone command `fpl` | `{"generated_at", "messages": [...]}` now, without the outbox; recompiles if the saved snapshot isn't for the next deadline or is over 6 h old |
 
 `title` may hold non-ASCII text (`·`, accented names): send it RFC 2047-encoded, as dashpi-edgar does.
 Each `message` is under 3,800 bytes.
@@ -289,6 +308,7 @@ fpl_watcher/
   lineup.py    best legal XI, captain, bench; a squad's value over the horizon
   transfers.py selling prices; the transfer search; roll or use
   suggest.py   puts them together into snapshot["suggestions"], with rival notes
+  elites.py    the elite managers' squads, captains and transfers against the plan
   report.py    snapshot -> plain text
   digest.py    snapshot -> phone messages; what changed in the advice
   runner.py    the compile pipeline, and `run`: what to do given the next deadline

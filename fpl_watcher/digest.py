@@ -3,12 +3,13 @@
 A message is a dict {key, title, message, priority, tags}, ready for dashpi-ops' `notify`:
   gameweek  the deadline, transfers, captain, lineup and flags
   leagues   league positions and rivals
+  elites    the elite managers against my plan, and their picks I don't have
   changes   (from changes()) the advice moved between the preview and the final check
 Each message body is kept under max_chars UTF-8 bytes: ntfy takes 4,096.
 """
 from __future__ import annotations
 
-from .report import _deadline, _rank
+from .report import _deadline, _rank, elite_lines
 
 ORDINAL = {1: "st", 2: "nd", 3: "rd"}
 POSITIONS = ("GKP", "DEF", "MID", "FWD")
@@ -100,6 +101,13 @@ def gameweek_message(snap: dict) -> dict:
     if snap["flags"]["double_next"]:
         lines.append(f"Double: {', '.join(snap['flags']['double_next'])}")
 
+    el = sg.get("elites") if sg else None
+    if el and el["validation"]["captain"]:
+        n, v = el["count"], el["validation"]
+        bits = [f"C {v['captain']['name']} {v['captain']['captained']}/{n}"]
+        bits += [f"{x['name']} {x['owners']}/{n}" for x in v["transfers_in"]]
+        lines.append("Elites own: " + " · ".join(bits))
+
     chips = m["chips"]["available"]
     if chips:
         until = chips[0].get("until_gw")
@@ -150,8 +158,20 @@ def leagues_message(snap: dict) -> dict | None:
             "message": "\n".join(lines), "priority": 2, "tags": ["trophy"]}
 
 
+def elites_message(snap: dict) -> dict | None:
+    e = (snap.get("suggestions") or {}).get("elites")
+    if not e:
+        return None
+    parts = elite_lines(e)
+    lines = parts["check"] + parts["selling"] + parts["trend"]
+    if parts["picks"]:
+        lines += ["Their picks you don't have:"] + [f"  {x}" for x in parts["picks"]]
+    return {"key": "elites", "title": f"FPL elites before GW{snap['meta']['gameweek']}",
+            "message": "\n".join(lines), "priority": 2, "tags": ["star"]}
+
+
 def messages(snap: dict, max_chars: int = 3800) -> list[dict]:
-    out = [gameweek_message(snap), leagues_message(snap)]
+    out = [gameweek_message(snap), leagues_message(snap), elites_message(snap)]
     return [{**m, "message": fit(m["message"], max_chars)} for m in out if m]
 
 

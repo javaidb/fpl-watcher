@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import logging
 
-from .config import SuggestSettings
+from . import elites as elite_view
+from .config import EliteSettings, SuggestSettings
 from .lineup import best_xi
 from .projection import POSITIONS, project_all
 from .teams import TeamModel
@@ -21,7 +22,8 @@ def _m(tenths: int | float) -> float:
     return round(tenths / 10, 1)
 
 
-def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None = None) -> dict:
+def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None = None,
+            elites: EliteSettings | None = None) -> dict:
     picks = (raw.get("picks") or {}).get("picks") or []
     if not picks:
         return {"skipped": "no squad yet (first deadline not passed)"}
@@ -62,7 +64,7 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
 
     choice = adv["choice"]
     chosen = adv["options"][choice]
-    new_squad, _ = search.apply(squad, bank, chosen.moves)
+    new_squad, new_bank = search.apply(squad, bank, chosen.moves)
     xi = best_xi([(pid, search.positions[pid], proj[pid]["by_gw"].get(next_gw, 0.0)) for pid in new_squad])
 
     if choice == 0:
@@ -89,6 +91,8 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
             notes.append(ownership(xi.captain, "captain"))
 
     current_captain = next((p["element"] for p in picks if p.get("is_captain")), None)
+    elite = elite_view.analyse(raw, elites or EliteSettings(), search, squad, bank, new_squad, new_bank,
+                               chosen.moves, xi.captain, next_gw, player) if raw.get("elites") else None
     return {
         "verdict": verdict,
         "free_transfers": ft,
@@ -105,6 +109,7 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
             "projected_points": xi.points,
         },
         "rival_notes": notes,
+        "elites": elite,
         "squad_projections": {elements[p]["web_name"]: proj[p]["by_gw"] for p in squad},
         "selling_prices": {elements[p]["web_name"]: _m(sells[p]) for p in squad},
         "fixture_model": s.fixture_model if model is not None or s.fixture_model == "fdr" else "fdr",

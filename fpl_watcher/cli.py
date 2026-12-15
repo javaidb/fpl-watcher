@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--profile")
     d.add_argument("--refresh", action="store_true", help="always compile afresh")
     d.add_argument("--max-age-hours", type=float, default=6.0, help="recompile if the snapshot is older (default 6)")
-    d.add_argument("--part", choices=["gameweek", "leagues"], help="only this message")
+    d.add_argument("--part", choices=["gameweek", "leagues", "elites"], help="only this message")
     d.add_argument("--json", action="store_true")
     d.set_defaults(func=cmd_digest)
 

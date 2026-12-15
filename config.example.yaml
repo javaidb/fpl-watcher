@@ -54,6 +54,23 @@ teams:                                   # the team strength model (form, rating
   prior_matches: 2                       # every team starts with 2 average matches (steadies early season)
   iterations: 25
 
+elites:                                  # a second opinion: well-known managers' squads and transfers
+  recent_gws: 3                          # their transfers over the last 3 gameweeks count as activity
+  min_owners: 3                          # a player they back: owned by 3+ of them ...
+  min_net_buys: 2                        # ... or bought (net of sales) by 2+ lately
+  max_suggestions: 6
+  managers:                              # public team ids (fantasy.premierleague.com/entry/<id>/history)
+    - {id: 53517, name: Ben Crellin}
+    - {id: 179777, name: Tom Dollimore}
+    - {id: 5133, name: BigManBakar}
+    - {id: 3315, name: Pras United}
+    - {id: 3718868, name: Fabio Borges}
+    - {id: 2177, name: Zophar}
+    - {id: 6816, name: Lateriser}
+    - {id: 176749, name: FPL General}
+    - {id: 3054, name: FPL Harry}
+    - {id: 252, name: Mark Sutherns}
+
 notify:                                  # `fpl-watcher run` (hourly timer) and the phone messages
   preview_hours: 24                      # the gameweek summary is queued this long before the deadline
   final_hours: 2                         # recheck then: an alert only if transfers, captain, XI or flags moved

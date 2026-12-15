@@ -64,6 +64,22 @@ class TeamSettings:
 
 
 @dataclass
+class EliteManager:
+    id: int
+    name: str
+
+
+@dataclass
+class EliteSettings:
+    """Elite managers whose squads check my picks and suggest others (config.yaml `elites:`)."""
+    managers: list[EliteManager] = field(default_factory=list)
+    recent_gws: int = 3                   # their transfers over this many past gameweeks count as activity
+    min_owners: int = 3                   # an elite pick: owned by at least this many of them ...
+    min_net_buys: int = 2                 # ... or bought (net of sales) by at least this many lately
+    max_suggestions: int = 6
+
+
+@dataclass
 class NotifySettings:
     """When `fpl-watcher run` writes phone summaries, and how long the outbox keeps them (`notify:`)."""
     preview_hours: float = 24.0           # the gameweek summary goes out this long before the deadline
@@ -90,6 +106,7 @@ class Config:
     suggest: SuggestSettings = field(default_factory=SuggestSettings)
     teams: TeamSettings = field(default_factory=TeamSettings)
     notify: NotifySettings = field(default_factory=NotifySettings)
+    elites: EliteSettings = field(default_factory=EliteSettings)
 
     @property
     def snapshot_dir(self) -> Path:
@@ -163,7 +180,25 @@ def load_config(path: str | None = None) -> Config:
         raise ConfigError("notify.final_hours must be at least 0 and less than notify.preview_hours")
     if cfg.notify.max_chars < 500:
         raise ConfigError("notify.max_chars must be at least 500")
+    cfg.elites = parse_elites(raw.get("elites") or {})
     return cfg
+
+
+def parse_elites(raw: dict) -> EliteSettings:
+    raw = dict(raw)
+    managers = []
+    for item in raw.pop("managers", None) or []:
+        if isinstance(item, dict):
+            managers.append(EliteManager(_int(item.get("id"), "elites.managers[].id"),
+                                         str(item.get("name") or item.get("id"))))
+        else:
+            mid = _int(item, "elites.managers[]")
+            managers.append(EliteManager(mid, str(mid)))
+    s = parse_section(EliteSettings(), raw, "elites")
+    s.managers = managers
+    if s.recent_gws < 1:
+        raise ConfigError("elites.recent_gws must be at least 1")
+    return s
 
 
 def parse_suggest(raw: dict) -> SuggestSettings:

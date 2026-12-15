@@ -48,7 +48,8 @@ def target_gameweek(events: list[dict], gw: int | None = None) -> dict:
 
 # ---- fetching ------------------------------------------------------------------------------------
 
-def gather(client: FplClient, profile: Profile, gw: int | None = None, refresh: bool = False) -> dict:
+def gather(client: FplClient, profile: Profile, gw: int | None = None, refresh: bool = False,
+           elites: list | tuple = ()) -> dict:
     boot = client.bootstrap(refresh=refresh)
     target = target_gameweek(boot["events"], gw)["id"]
     raw: dict = {
@@ -63,6 +64,7 @@ def gather(client: FplClient, profile: Profile, gw: int | None = None, refresh: 
         "leagues": {},
         "my_transfers": [],
         "live": {},
+        "elites": {},
     }
     raw["live"] = gather_live(client, raw["fixtures"])
     raw["picks"], raw["picks_gw"] = _squad_picks(client, profile.entry_id, target, raw["entry"])
@@ -84,7 +86,27 @@ def gather(client: FplClient, profile: Profile, gw: int | None = None, refresh: 
             raw["rivals"][rival] = {"entry": r_entry, "picks": r_picks, "picks_gw": r_gw}
         except FplError as e:
             log.warning("rival %s: %s", rival, e)
+
+    for m in elites:
+        try:
+            raw["elites"][m.id] = gather_elite(client, m, target)
+        except FplError as e:
+            log.warning("elite manager %s (%s): %s", m.name, m.id, e)
     return raw
+
+
+def gather_elite(client: FplClient, manager, target: int) -> dict:
+    """One elite manager: the picks at the last deadline (their captain), the squad going into
+    `target` (the one before a Free Hit), their transfers and chips. 3-4 requests."""
+    history = client.history(manager.id)
+    started = min((c["event"] for c in history.get("current") or []), default=1)
+    last = target - 1
+    picks = client.picks(manager.id, last) if last >= started else None
+    squad, squad_gw = picks, last
+    if picks and picks.get("active_chip") == "freehit" and last - 1 >= started:
+        squad, squad_gw = client.picks(manager.id, last - 1), last - 1
+    return {"name": manager.name, "history": history, "picks": picks, "picks_gw": last if picks else None,
+            "squad": squad, "squad_gw": squad_gw if squad else None, "transfers": client.transfers(manager.id)}
 
 
 def gather_live(client: FplClient, fixtures: list[dict]) -> dict[int, dict]:

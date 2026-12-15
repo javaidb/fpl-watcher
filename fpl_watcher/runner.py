@@ -35,11 +35,11 @@ def make_client(cfg: Config) -> FplClient:
 
 def compile_snapshot(cfg: Config, profile: Profile, client: FplClient, gw: int | None = None,
                      refresh: bool = False, with_suggestions: bool = True) -> dict:
-    raw = gather(client, profile, gw=gw, refresh=refresh)
+    raw = gather(client, profile, gw=gw, refresh=refresh, elites=cfg.elites.managers if with_suggestions else ())
     model, rows = build_model(raw, cfg.teams)
     snap = build_snapshot(raw, profile, horizon=cfg.horizon_gws, top_n=cfg.league_top_n, team_model=(model, rows))
     if with_suggestions:
-        snap["suggestions"] = suggest(raw, snap, cfg.suggest, model)
+        snap["suggestions"] = suggest(raw, snap, cfg.suggest, model, elites=cfg.elites)
     log.info("GW%s compiled with %d requests", snap["meta"]["gameweek"], client.requests_made)
     return snap
 

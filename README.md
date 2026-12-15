@@ -9,7 +9,7 @@ dashpi-ops sends through ntfy.
 lineup, captain and rival notes. **Phase 3:** running on the Pi: an hourly timer that acts near each
 deadline, phone-sized messages, and an outbox for dashpi-ops (see *On the Pi*).
 
-**Private repo, no personal data in it.** The team id, leagues and rivals live in `me.yaml`, which is
+**Public repo, no personal data in it.** The team id, leagues and rivals live in `me.yaml`, which is
 gitignored (see *Personal file*).
 
 ## What a snapshot holds
@@ -208,7 +208,7 @@ Run these one at a time. Assumes the Pi from dashpi-ops (Python 3.11+).
 
 1. Code and its Python:
    ```bash
-   sudo git clone <this repo> /opt/fpl-watcher     # private: a read-only deploy key, as for edgar-watcher
+   sudo git clone https://github.com/javaidb/fpl-watcher.git /opt/fpl-watcher
    ```
    ```bash
    sudo python3 -m venv /opt/fpl-watcher/.venv
@@ -223,7 +223,12 @@ Run these one at a time. Assumes the Pi from dashpi-ops (Python 3.11+).
    ```bash
    sudo useradd --system --no-create-home --shell /usr/sbin/nologin fpl-watcher
    ```
-3. Settings (copy `me.yaml` over from the PC; it never goes through git):
+3. Settings. `me.yaml` never goes through git: copy it from the PC first (in PowerShell, from this
+   folder, with the Pi's name or address):
+   ```powershell
+   scp me.yaml javai@<pi>:~/
+   ```
+   Then on the Pi:
    ```bash
    sudo install -d -m 750 -o root -g fpl-watcher /etc/fpl-watcher
    ```
@@ -231,7 +236,7 @@ Run these one at a time. Assumes the Pi from dashpi-ops (Python 3.11+).
    sudo install -m 640 -o root -g fpl-watcher /opt/fpl-watcher/config.example.yaml /etc/fpl-watcher/config.yaml
    ```
    ```bash
-   sudo install -m 640 -o root -g fpl-watcher ~/me.yaml /etc/fpl-watcher/me.yaml
+   sudo install -m 640 -o root -g fpl-watcher ~/me.yaml /etc/fpl-watcher/me.yaml && rm ~/me.yaml
    ```
    ```bash
    sudo nano /etc/fpl-watcher/config.yaml
@@ -256,6 +261,11 @@ Run these one at a time. Assumes the Pi from dashpi-ops (Python 3.11+).
    ```bash
    sudo systemctl enable --now fpl-watcher.timer
    ```
+7. Delivery to the phone is dashpi-ops' part: once it has `dashpi-fpl` (`update-ops`), turn its timer on:
+   ```bash
+   sudo systemctl enable --now dashpi-fpl.timer
+   ```
+   Then send `fpl` from the phone. Later updates: `update-fpl` (or `update-all`).
 
 ### Checking on it
 

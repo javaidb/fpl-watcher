@@ -1,7 +1,10 @@
-"""The gameweek message as a picture, in the colours of the FPL app.
+"""The phone messages as pictures, in the colours of the FPL app. Each takes a snapshot and gives PNG bytes.
 
-render(snapshot) -> PNG bytes: the deadline, suggested transfers, where their score comes from, the
-XI and bench on a pitch, then availability, the elite managers' view and chips. Drawn at twice the
+  render           gameweek: suggested transfers, where their score comes from, the XI and bench on a
+                   pitch, then availability, the elite managers' view and chips
+  render_leagues   league positions and the gaps around me, rivals, who else owns the planned players
+  render_elites    the elite managers against my plan, what they buy and sell, their picks I don't have
+CARDS maps a message key to its picture and caption. Drawn at twice the
 size and scaled down, so edges are smooth. Shirts are plain ones in club colours, and the font is
 Poppins (fonts/OFL.txt): the app's own kits, badges and font belong to the Premier League.
 """
@@ -9,12 +12,13 @@ from __future__ import annotations
 
 import functools
 import io
+import statistics
 import unicodedata
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .report import _deadline, _rank
+from .report import _deadline, _rank, elite_lines
 
 W, S = 1080, 2                       # width in card units, and pixels drawn per unit
 PAD = 36
@@ -171,25 +175,29 @@ def _fixture(snap: dict, team: str) -> str:
 
 # ---- sections ------------------------------------------------------------------------------------
 
-def _header(c: Canvas, snap: dict, sg: dict, option: dict | None) -> float:
-    m, meta = snap["manager"], snap["meta"]
+def _banner(c: Canvas, title: str, label: str, value: str, stats: list[tuple[str, str]]) -> float:
     c.gradient(0, 0, W, 270, [PURPLE, PURPLE, "#5b0a78", "#963cff"])
     c.gradient(0, 270, W, 8, [GREEN, CYAN, "#963cff", PINK])
-    c.text(PAD, 66, f"Gameweek {meta['gameweek']}", 64, WHITE, "Bold")
-    c.text(W - PAD, 50, "DEADLINE", 24, GREEN, "Bold", "r")
-    c.text(W - PAD, 88, _deadline(meta["deadline"]), 32, WHITE, "SemiBold", "r")
-    ft = sg["free_transfers"]
-    stats = [("Free transfers", "Unlimited" if ft is None else str(ft)),
-             ("Bank after" if option else "Bank", f"£{option['bank_after'] if option else m['bank']:.1f}m")]
-    if m["last_gw"]:
-        stats += [(f"GW{m['last_gw']} points", str(m["last_gw_points"])), ("Overall rank", _rank(m["overall_rank"]))]
-    gap, w = 14, (W - 2 * PAD - 14 * (len(stats) - 1)) / len(stats)
+    c.text(PAD, 66, title, 64, WHITE, "Bold", most=660)
+    c.text(W - PAD, 50, label, 24, GREEN, "Bold", "r")
+    c.text(W - PAD, 88, value, 32, WHITE, "SemiBold", "r")
+    gap, w = 14, (W - 2 * PAD - 14 * (len(stats) - 1)) / max(len(stats), 1)
     for i, (label, value) in enumerate(stats):
         x = PAD + i * (w + gap)
         c.box(x, 136, w, 106, "#4d1255", 16)
         c.text(x + w / 2, 170, value, 36, WHITE, "Bold", "m", w - 20)
         c.text(x + w / 2, 213, label, 24, "#d9c6dd", "Medium", "m", w - 16)
     return 306
+
+
+def _header(c: Canvas, snap: dict, sg: dict, option: dict | None) -> float:
+    m, meta = snap["manager"], snap["meta"]
+    ft = sg["free_transfers"]
+    stats = [("Free transfers", "Unlimited" if ft is None else str(ft)),
+             ("Bank after" if option else "Bank", f"£{option['bank_after'] if option else m['bank']:.1f}m")]
+    if m["last_gw"]:
+        stats += [(f"GW{m['last_gw']} points", str(m["last_gw_points"])), ("Overall rank", _rank(m["overall_rank"]))]
+    return _banner(c, f"Gameweek {meta['gameweek']}", "DEADLINE", _deadline(meta["deadline"]), stats)
 
 
 def _transfer(c: Canvas, y, mv: dict) -> float:
@@ -312,16 +320,27 @@ def _pitch(c: Canvas, y, snap: dict, sg: dict, new_ids: set) -> float:
     return y + 246 + 30
 
 
-def _elites(c: Canvas, y, e: dict) -> float:
-    n, v = e["count"], e["validation"]
-    rows = [(f"{v['captain']['name']} (C)", v["captain"]["captained"], "captained by")]
-    rows += [(x["name"], x["owners"], "owned by") for x in v["transfers_in"]]
-    rows += [(f"{x['name']} (out)", x["owners"], "owned by") for x in v.get("transfers_out") or []]
+def _elites(c: Canvas, y, e: dict, activity=False) -> float:
+    """How many of them captain or own each player in my plan; with activity, also who is trading him."""
+    v = e["validation"]
+
+    def how(x):
+        if not activity or not (x["bought"] or x["sold"]):
+            return ""
+        return f"{x['bought']} bought  " if x["bought"] >= x["sold"] else f"{x['sold']} sold  "
+
+    rows = [(f"{v['captain']['name']} (C)", v["captain"]["captained"], "captained by")] if v["captain"] else []
+    rows += [(x["name"], x["owners"], how(x) + "owned by") for x in v["transfers_in"]]
+    rows += [(f"{x['name']} (out)", x["owners"], how(x) + "owned by") for x in v.get("transfers_out") or []]
+    return _bars(c, y, rows, e["count"], 250 if activity else 330)
+
+
+def _bars(c: Canvas, y, rows: list[tuple[str, int, str]], n: int, bw=330) -> float:
     c.box(PAD, y, W - 2 * PAD, 20 + 54 * len(rows), WHITE, 20)
     for i, (name, k, how) in enumerate(rows):
         cy = y + 37 + 54 * i
         c.text(PAD + 24, cy, name, 27, PURPLE, "SemiBold", most=340)
-        bx, bw = PAD + 390, 330
+        bx = PAD + 390
         c.box(bx, cy - 10, bw, 20, RULE, 10)
         if k:
             c.box(bx, cy - 10, max(bw * k / n, 20), 20, "#963cff", 10)
@@ -345,7 +364,243 @@ def _availability(c: Canvas, y, flagged: list[dict]) -> float:
     return y + 18
 
 
-# ---- the card ------------------------------------------------------------------------------------
+def _table(c: Canvas, y, heads: list[str], widths: list[int], rows: list[list]) -> float:
+    """First column left-aligned, the rest right-aligned. A cell is text or (text, colour)."""
+    h = 66 + 58 * len(rows)
+    c.box(PAD, y, W - 2 * PAD, h, WHITE, 20)
+    c.box(PAD, y, W - 2 * PAD, 56, PURPLE, 20)
+    c.box(PAD, y + 30, W - 2 * PAD, 26, PURPLE)
+    left, edges = PAD + 24, []
+    for w in widths:
+        edges.append((edges[-1] if edges else left) + w)
+    for r, row in enumerate([heads, *rows]):
+        cy = y + 28 if r == 0 else y + 60 + 58 * r - 29
+        if r > 1:
+            c.line(left, cy - 29, W - PAD - 24, cy - 29, RULE)
+        for i, cell in enumerate(row):
+            text, colour = cell if isinstance(cell, tuple) else (cell, PURPLE)
+            c.text(left if i == 0 else edges[i], cy, text, 24 if r == 0 else 26, WHITE if r == 0 else colour,
+                   "SemiBold" if r == 0 or i == 0 else "Medium", "l" if i == 0 else "r", widths[i] - 14)
+    return y + h + 14
+
+
+def _labelled(c: Canvas, x, y, label, text, most, colour=MUTED) -> float:
+    """A bold label, then its text wrapped under it."""
+    c.text(x, y + 14, label, 22, colour, "Bold")
+    y += 36
+    for line in c.wrap(text, 26, most):
+        c.text(x, y + 16, line, 26, PURPLE)
+        y += 36
+    return y
+
+
+def _finish(c: Canvas, y) -> bytes:
+    h = int(y + 26)
+    img = c.img.crop((0, 0, W * S, h * S)).resize((W, h), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _ordinal(n) -> str:
+    if not isinstance(n, int):
+        return "?"
+    return f"{n:,}" + ("th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
+
+
+# ---- leagues -------------------------------------------------------------------------------------
+
+def _league(c: Canvas, y, lg: dict) -> float:
+    c.box(PAD, y, W - 2 * PAD, 118, WHITE, 20)
+    rank, last, gap = lg["my_rank"], lg["my_last_rank"], lg["behind_leader"]
+    top = gap is not None and gap <= 0
+    c.box(PAD + 16, y + 16, 136, 86, GREEN if top else PURPLE, 14)
+    c.text(PAD + 84, y + 59, _ordinal(rank), 36, PURPLE if top else WHITE, "Bold", "m", 120)
+    x, d = PAD + 192, (last - rank) if rank and last else 0
+    if d:                                                 # places moved since last gameweek
+        s = 1 if d > 0 else -1
+        c.poly([(x - 14, y + 46 + 9 * s), (x + 14, y + 46 + 9 * s), (x, y + 46 - 11 * s)], GOOD if d > 0 else BAD)
+        c.text(x, y + 82, f"{abs(d):,}", 24, GOOD if d > 0 else BAD, "Bold", "m", 60)
+    else:
+        c.box(x - 12, y + 56, 24, 6, "#b9a5bd", 3)
+    tx, above, below = PAD + 232, lg.get("above"), lg.get("below")
+    right = "Leading" if top else f"{gap:,} off top" if gap is not None else ""
+    room = W - PAD - 24 - tx
+    c.text(W - PAD - 24, y + 38, right, 26, GOOD if top else PURPLE, "Bold", "r")
+    c.text(tx, y + 38, lg["name"], 31, PURPLE, "Bold", most=room - c.width(right, 26, "Bold") - 20)
+    near = []
+    if above:
+        near.append(f"{above['gap']} behind {clean(above['team']).strip() or 'the next team'}" if above["gap"]
+                    else f"level with {clean(above['team']).strip() or 'the next team'}")
+    if below:
+        near.append(f"{below['gap']} clear" if below["gap"] else "level below")
+    c.text(tx, y + 82, "  ·  ".join(near), 25, MUTED, most=room)
+    return y + 130
+
+
+def _rival(c: Canvas, y, r: dict) -> float:
+    most, x = W - 2 * PAD - 48, PAD + 24
+    lists = [("ONLY THEY HAVE", r["only_they_have"], BAD), ("ONLY YOU HAVE", r["only_i_have"], GOOD)]
+    lists = [(a, ",  ".join(names), k) for a, names, k in lists if names]
+    h = 122 + sum(36 + 36 * len(c.wrap(t, 26, most)) + 12 for _, t, _ in lists)
+    c.box(PAD, y, W - 2 * PAD, h, WHITE, 20)
+    gap = r["points_gap"]
+    text = f"{gap} ahead" if gap > 0 else f"{-gap} behind" if gap < 0 else "Level"
+    pill = _pill(c, W - PAD - 24, y + 42, text, 26, PINK if gap > 0 else GREEN, WHITE if gap > 0 else PURPLE, "r", 48)
+    c.text(x, y + 42, clean(r["team_name"]).strip() or "Rival", 32, PURPLE, "Bold", most=most - pill - 20)
+    bits = [f"Captain {r['captain']}"] if r["captain"] else []
+    bits += [f"{r['total_points']:,} points"] if r.get("total_points") else []
+    c.text(x, y + 84, "  ·  ".join(bits), 25, MUTED, most=most)
+    ry = y + 118
+    for label, names, colour in lists:
+        ry = _labelled(c, x, ry, label, names, most, colour) + 12
+    return y + h + 14
+
+
+def render_leagues(snap: dict) -> bytes | None:
+    leagues, rivals = snap["leagues"], snap["rivals"]
+    if not leagues and not rivals:
+        return None
+    m, meta = snap["manager"], snap["meta"]
+    notes = (snap.get("suggestions") or {}).get("rival_notes") or []
+    c = Canvas(900 + 130 * len(leagues) + 620 * len(rivals) + 60 * len(notes))
+    stats = [("Total points", f"{m['total_points'] or 0:,}")]
+    if m["last_gw"]:
+        stats = [(f"GW{m['last_gw']} points", str(m["last_gw_points"])), *stats, ("Overall rank", _rank(m["overall_rank"]))]
+    y = _banner(c, "Your leagues", "BEFORE", f"Gameweek {meta['gameweek']}", stats)
+    if leagues:
+        y = _section(c, y, "Standings", f"after GW{m['last_gw']}" if m["last_gw"] else None)
+        for lg in leagues:
+            y = _league(c, y, lg)
+        y += 14
+    if rivals:
+        if notes:
+            y = _section(c, y, "Rivals who own your plan")
+            role = {"captain": " (C)"}
+            y = _bars(c, y, [(n["player"] + role.get(n["role"], ""), len(n["owned_by"]), "owned by") for n in notes],
+                      len(rivals))
+        y = _section(c, y, "Rivals", "against your current squad")
+        for r in sorted(rivals, key=lambda r: -r["points_gap"]):
+            y = _rival(c, y, r)
+    return _finish(c, y)
+
+
+def caption_leagues(snap: dict) -> str:
+    """The closest fights: each league's position and gap."""
+    lines = []
+    for lg in snap["leagues"][:8]:
+        gap = lg["behind_leader"]
+        where = "" if gap is None else ", leading" if gap <= 0 else f", {gap} off the top"
+        lines.append(f"{lg['name']}: {_ordinal(lg['my_rank'])}{where}")
+    return "\n".join(lines) or "Your rivals before the deadline"
+
+
+# ---- elites --------------------------------------------------------------------------------------
+
+def _activity(c: Canvas, y, act: dict) -> float:
+    bought, sold = act["bought"][:6], act["sold"][:6]
+    w, n = (W - 2 * PAD - 16) / 2, max(len(bought), len(sold), 1)
+    for x, title, rows, colour, ink in ((PAD, "Buying", bought, GREEN, PURPLE), (PAD + w + 16, "Selling", sold, PINK, WHITE)):
+        c.box(x, y, w, 76 + 52 * n, WHITE, 20)
+        c.text(x + 24, y + 36, title, 28, GOOD if title == "Buying" else BAD, "Bold")
+        for i, r in enumerate(rows):
+            cy = y + 88 + 52 * i
+            c.text(x + 24, cy, r["name"], 27, PURPLE, "SemiBold", most=w - 130)
+            _pill(c, x + w - 24, cy, str(r["count"]), 24, colour, ink, "r", 40)
+        if not rows:
+            c.text(x + 24, y + 88, "Nobody", 27, MUTED)
+    return y + 76 + 52 * n + 30
+
+
+def _pick(c: Canvas, y, p: dict, n: int) -> float:
+    c.box(PAD, y, W - 2 * PAD, 140, WHITE, 20)
+    _shirt(c, PAD + 70, y + 24, 92, p["team"], p["position"] == "GKP")
+    x, mid, right = PAD + 130, PAD + 600, W - PAD - 24
+    c.text(x, y + 32, p["name"], 32, PURPLE, "Bold", most=mid - x - 20)
+    c.text(x, y + 72, f"{p['team']} {p['position']}  £{p['cost']:.1f}m  {p['next_gw']:.1f} pts", 25, MUTED, most=mid - x - 20)
+    own = [f"Owned by {p['owners']}/{n}"] + ([f"{p['bought']} bought"] if p["bought"] else []) \
+        + ([f"{p['sold']} sold"] if p["sold"] else [])
+    c.text(x, y + 110, ",  ".join(own), 25, PURPLE, "SemiBold", most=mid - x - 20)
+    sw = p["swap"]
+    if sw:
+        up = sw["gain"] > 0
+        pill = _pill(c, right, y + 32, _signed(sw["gain"]), 27, GREEN if up else RULE, PURPLE, "r", 46)
+        c.text(right - pill - 14, y + 32, f"for {sw['out']}", 26, PURPLE, "SemiBold", "r", right - pill - 14 - mid)
+        for i, (label, key) in enumerate((("Points", "points"), ("Money", "money"), ("Elites", "elite"))):
+            cx = right - 120 * (2 - i)
+            v = round(sw.get(key) or 0, 1)
+            c.text(cx, y + 76, label, 22, MUTED, "Medium", "r")
+            c.text(cx, y + 110, _signed(v), 26, GOOD if v > 0 else BAD if v < 0 else MUTED, "SemiBold", "r")
+    else:
+        c.text(right, y + 50, "No swap fits", 26, MUTED, "SemiBold", "r")
+        c.text(right, y + 90, "budget or 3 per club", 24, MUTED, "Medium", "r")
+    if p["flag"]:
+        c.poly([(PAD + 112, y + 72), (PAD + 134, y + 110), (PAD + 90, y + 110)], AMBER, WHITE)
+        c.text(PAD + 112, y + 97, "!", 24, PURPLE, "Bold", "m")
+    return y + 152
+
+
+def render_elites(snap: dict) -> bytes | None:
+    e = (snap.get("suggestions") or {}).get("elites")
+    if not e:
+        return None
+    m, n, v, managers = snap["manager"], e["count"], e["validation"], e["managers"]
+    c = Canvas(2600 + 160 * len(e["suggestions"]) + 60 * len(managers))
+    stats = []
+    pts = [x["gw_points"] for x in managers if x.get("gw_points") is not None]
+    ranks = [x["rank"] for x in managers if x.get("rank")]
+    if pts and m["last_gw"]:
+        stats += [(f"Their GW{m['last_gw']} avg", f"{statistics.mean(pts):.0f}"), (f"Your GW{m['last_gw']}", str(m["last_gw_points"]))]
+    if ranks:
+        stats += [("Their median rank", _rank(int(statistics.median(ranks)))), ("Your rank", _rank(m["overall_rank"]))]
+    y = _banner(c, "Elite managers", "BEFORE", f"Gameweek {snap['meta']['gameweek']}", stats)
+
+    if v["captain"] or v["transfers_in"]:
+        y = _elites(c, _section(c, y, "Your plan against theirs"), e, activity=True)
+    selling = [f"{x['name']} (sold by {x['sold']}, owned by {x['owners']}/{n})" for x in v["squad"] if x["sold"]]
+    alone = [x["name"] for x in v["squad"] if not x["owners"]]
+    parts = [(a, ",  ".join(t), k) for a, t, k in (("YOU KEEP, THEY'RE SELLING", selling, BAD),
+                                                   ("ONLY YOU HAVE", alone, PURPLE)) if t]
+    if parts:
+        y -= 16
+        most = W - 2 * PAD - 48
+        h = 20 + sum(48 + 36 * len(c.wrap(t, 26, most)) for _, t, _ in parts)
+        c.box(PAD, y, W - 2 * PAD, h, WHITE, 20)
+        ry = y + 18
+        for label, text, colour in parts:
+            ry = _labelled(c, PAD + 24, ry, label, text, most, colour) + 12
+        y += h + 30
+
+    w = e.get("window")
+    y = _activity(c, _section(c, y, "Their transfers", f"GW{w[0]} to GW{w[1]}" if w else None), e["activity"])
+    if e["suggestions"]:
+        y = _section(c, y, "Their picks you don't have", "best swap, after your transfers")
+        for p in e["suggestions"]:
+            y = _pick(c, y, p, n)
+        y = _para(c, y, "The score is before the free transfer or hit a swap would cost.") + 24
+    if managers:
+        y = _section(c, y, "The managers")
+        rows = []
+        for x in managers:
+            gain = x.get("transfer_gain")
+            rows.append([x["name"] + (f" [{x['chip']}]" if x.get("chip") else ""), str(x["gw_points"]), _rank(x["rank"]),
+                         x["captain"] or "-",
+                         ("-", MUTED) if gain is None else (_signed(gain), GOOD if gain > 0 else BAD if gain < 0 else MUTED),
+                         "-" if x.get("weight") is None else f"{x['weight']:.2f}"])
+        y = _table(c, y, ["Manager", f"GW{managers[0]['gw']}", "Rank", "Captain", "Per transfer", "Weight"],
+                   [262, 90, 150, 170, 170, 118], rows)
+        y = _para(c, y, "Per transfer is the points each of their transfers has gained this season. "
+                        "Weight is how much their view counts in your advice; 1 is average.")
+    return _finish(c, y)
+
+
+def caption_elites(snap: dict) -> str:
+    e = snap["suggestions"]["elites"]
+    parts = elite_lines(e)
+    return "\n".join(parts["check"][:2] + parts["trend"]) or f"{e['count']} elite managers"
+
+
+# ---- the gameweek card ------------------------------------------------------------------------------------
 
 def render(snap: dict) -> bytes | None:
     """The PNG, or None when there is no advice to draw (no squad yet, or compiled without it)."""
@@ -413,11 +668,7 @@ def render(snap: dict) -> bytes | None:
     for note in notes:
         y = _para(c, y, note)
 
-    h = int(y + 26)
-    img = c.img.crop((0, 0, W * S, h * S)).resize((W, h), Image.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, "PNG", optimize=True)
-    return buf.getvalue()
+    return _finish(c, y)
 
 
 def caption(snap: dict) -> str:
@@ -430,3 +681,7 @@ def caption(snap: dict) -> str:
     if cap:
         lines.append(f"Captain {cap['name']}" + (f", vice {vice['name']}" if vice else ""))
     return "\n".join(lines)
+
+
+CARDS = {"gameweek": (render, caption), "leagues": (render_leagues, caption_leagues),
+         "elites": (render_elites, caption_elites)}

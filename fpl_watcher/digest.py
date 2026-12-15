@@ -5,7 +5,7 @@ A message is a dict {key, title, message, priority, tags}, ready for dashpi-ops'
   leagues   league positions and rivals
   elites    the elite managers against my plan, and their picks I don't have
   changes   (from changes()) the advice moved between the preview and the final check
-runner.with_card adds to gameweek and changes {image, caption}: the picture's path and the short text
+runner.with_cards adds {image, caption} to each: the picture's path and the short text
 to send with it; `message` stays the full text, for when the picture can't be sent.
 Each message body is kept under max_chars UTF-8 bytes: ntfy takes 4,096.
 """

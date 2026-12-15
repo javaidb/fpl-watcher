@@ -73,7 +73,9 @@ def test_no_advice_no_card(snap, tmp_path):
     snap["suggestions"] = {"skipped": "no squad yet"}
     assert card.render(snap) is None
     msgs = digest.messages(snap)
-    assert runner.with_card(Config(data_dir=tmp_path), snap, msgs) == msgs
+    assert card.render_elites(snap) is None
+    out = runner.with_cards(Config(data_dir=tmp_path), snap, msgs)
+    assert out[0] == msgs[0] and "image" in out[1]                    # the leagues still have one
 
 
 def test_clean():
@@ -83,36 +85,79 @@ def test_clean():
 
 def test_card_goes_with_the_gameweek_message(snap, tmp_path):
     cfg = Config(data_dir=tmp_path)
-    msgs = runner.with_card(cfg, snap, digest.messages(snap))
+    msgs = runner.with_cards(cfg, snap, digest.messages(snap))
     gw, leagues = msgs
     assert Path(gw["image"]).is_absolute() and size(Path(gw["image"]).read_bytes())
     assert gw["caption"].startswith(snap["suggestions"]["verdict"]) and "Captain" in gw["caption"]
     assert "Transfers:" in gw["message"]                              # the text stays, as a fallback
-    assert "image" not in leagues
+    assert size(Path(leagues["image"]).read_bytes()) and leagues["image"] != gw["image"]
+    assert leagues["caption"].startswith("Mates: 2nd, 20 off the top")
     box = Outbox(tmp_path / "outbox.json")
     box.add(msgs, 5, "preview")
     first, second = box.pending()
-    assert first["image"] == gw["image"] and first["caption"] == gw["caption"] and "image" not in second
+    assert first["image"] == gw["image"] and first["caption"] == gw["caption"] and second["image"] == leagues["image"]
 
 
 def test_failed_drawing_sends_text(snap, tmp_path, monkeypatch):
-    monkeypatch.setattr(card, "render", lambda s: 1 / 0)
+    monkeypatch.setattr(card, "CARDS", {k: (lambda s: 1 / 0, None) for k in card.CARDS})
     msgs = digest.messages(snap)
-    assert runner.with_card(Config(data_dir=tmp_path), snap, msgs) == msgs
+    assert runner.with_cards(Config(data_dir=tmp_path), snap, msgs) == msgs
 
 
 def test_run_queues_cards_and_keeps_a_few(world, snap):
     old = world.cfg.card_dir
     old.mkdir(parents=True)
     for g in range(1, 5):
-        (old / f"gw{g:02d}.png").write_bytes(b"x")
+        (old / f"gw{g:02d}-gameweek.png").write_bytes(b"x")
     world.run(20)
-    assert len(list(old.glob("gw*.png"))) == runner.KEEP_CARDS and (old / "gw05.png").exists()
+    assert len(list(old.glob("gw*-gameweek.png"))) == runner.KEEP_CARDS and (old / "gw05-gameweek.png").exists()
     moved = copy.deepcopy(snap)
     lu = moved["suggestions"]["lineup"]
     lu["captain"], lu["vice"] = lu["vice"], lu["captain"]
     world.next_snap = moved
     world.run(1.5)
     last = runner.outbox(world.cfg).pending()[-1]
-    assert last["image"].endswith("gw05.png") and last["caption"] == last["message"]
+    assert last["image"].endswith("gw05-gameweek.png") and last["caption"] == last["message"]
     json.dumps(last)
+
+
+def test_leagues_awkward_data(snap):
+    lg = snap["leagues"][0]
+    side = {"team": "\u26bd", "gap": 0}
+    snap["leagues"] = [
+        {**lg, "my_rank": None, "my_last_rank": None, "behind_leader": None, "above": None, "below": None},
+        {**lg, "my_rank": 1, "my_last_rank": 3, "behind_leader": 0, "above": None, "below": side},
+        {**lg, "name": "A very long league name " * 4, "my_rank": 1684608, "my_last_rank": 1200000, "above": side}]
+    r = snap["rivals"][0]
+    snap["rivals"] = [{**r, "points_gap": g, "captain": None, "team_name": "\u26bd", "only_they_have": ["Longname"] * k,
+                       "only_i_have": []} for g, k in ((5, 15), (0, 0), (-5, 1))]
+    size(card.render_leagues(snap))
+    snap["rivals"] = []
+    size(card.render_leagues(snap))
+    snap["leagues"] = []
+    assert card.render_leagues(snap) is None
+
+
+def elites():
+    stats = {"owners": 2, "captained": 1, "bought": 1, "sold": 0}
+    pick = {"name": "Pick", "team": "LIV", "position": "DEF", "next_gw": 4.0, "cost": 5.0, **stats, "flag": None,
+            "swap": {"out": "Player3", "gain": 1.2, "points": 1.0, "money": 0.2, "elite": 0.0}, "blocked": None}
+    manager = {"name": "Elite", "gw": 4, "gw_points": 60, "rank": 1000, "captain": "Cap", "chip": "3xc"}
+    return {"count": 3, "window": [2, 4], "captaincy": [{"name": "Cap", "count": 1}],
+            "managers": [manager, {**manager, "rank": None, "captain": None, "weight": 1.0, "transfer_gain": -2.0,
+                                   "transfers_judged": 3}],
+            "activity": {"bought": [{"name": "Pick", "count": 1}], "sold": []},
+            "validation": {"captain": {"name": "Cap", **stats}, "transfers_in": [{"name": "In", **stats}],
+                           "transfers_out": [{"name": "Out", **stats, "bought": 0, "sold": 2}],
+                           "squad": [{"name": "Kept", **stats, "sold": 1}, {"name": "Alone", **stats, "owners": 0}]},
+            "suggestions": [pick, {**pick, "swap": None, "blocked": "no", "flag": "d 50%"}]}
+
+
+def test_elites_card(snap, tmp_path):
+    snap["suggestions"]["elites"] = e = elites()
+    msgs = {m["key"]: m for m in runner.with_cards(Config(data_dir=tmp_path), snap, digest.messages(snap))}
+    assert size(Path(msgs["elites"]["image"]).read_bytes())
+    assert "Captain Cap: captained by 1/3" in msgs["elites"]["caption"]
+    e["validation"].update(captain=None, transfers_in=[], transfers_out=[], squad=[])
+    e.update(window=None, managers=[], suggestions=[], activity={"bought": [], "sold": []})
+    size(card.render_elites(snap))

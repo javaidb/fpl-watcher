@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 
 from .api import FplClient, FplError
 from .compile import estimate_free_transfers
-from .config import SuggestSettings, TeamSettings
+from .config import EliteSettings, SuggestSettings, TeamSettings
 from .lineup import best_xi
 from .projection import POSITIONS, project_all
 from .teams import build_model
@@ -239,8 +239,14 @@ def price_at(summary: dict, gw: int) -> int | None:
 
 
 def replay(inp: Inputs, gws: list[int], s: SuggestSettings, ts: TeamSettings,
-           client: FplClient | None = None, transfers: bool = True) -> dict:
+           client: FplClient | None = None, transfers: bool = True, elites: dict | None = None,
+           es: EliteSettings | None = None, model_out: dict | None = None) -> dict:
+    """elites: the elite managers' backfilled records (elite_history.gather_history); with them each
+    week's advice sees the elite signal as it stood at that deadline. model_out, if given, is filled
+    with gw -> {"ranks": player -> rank in our projection within his position, "alts": position ->
+    [(price, actual points over the window)] for our top picks}: elite_history compares buys with it."""
     s = replace(s, ep_next_weight=0.0)                    # FPL's ep_next for past GWs isn't kept
+    es = es or EliteSettings()
     boot = inp.bootstrap
     elements_now = boot["elements"]
     by_id = {e["id"]: e for e in elements_now}
@@ -283,12 +289,18 @@ def replay(inp: Inputs, gws: list[int], s: SuggestSettings, ts: TeamSettings,
             preds[v] = variant_predictions(v, els, fx_g, g, s, model)
             week["accuracy"][v] = accuracy(preds[v], actual, pool, regulars=regulars)
 
+        t = None
+        if elites:
+            from .elite_history import tally_as_of
+            t = tally_as_of(elites, g, es, by_id)
+
         # Captain and XI, from the squad you actually fielded in g
         mine = inp.picks.get(g)
         if mine:
             squad = [p["element"] for p in mine["picks"]]
             proj = preds["ratings"]
-            xi = best_xi([(i, positions[i], proj.get(i, 0.0)) for i in squad])
+            bonus = {i: s.elite_captain_weight * t.captaincy(i) for i in squad} if t else None
+            xi = best_xi([(i, positions[i], proj.get(i, 0.0)) for i in squad], captain_bonus=bonus)
             your_xi = [p["element"] for p in mine["picks"] if p["position"] <= 11]
             your_cap = next((p["element"] for p in mine["picks"] if p.get("is_captain")), None)
             best_cap = max(your_xi, key=lambda i: actual.get(i, 0)) if your_xi else None
@@ -304,12 +316,13 @@ def replay(inp: Inputs, gws: list[int], s: SuggestSettings, ts: TeamSettings,
         # Transfers going into g (not on a Wildcard or Free Hit week, which the advice doesn't plan)
         if transfers and g > started and chips.get(g) not in ("wildcard", "freehit"):
             week["transfers"] = _transfer_week(inp, g, s, model, fx_g, els, preds["ratings"], prices_for,
-                                               positions, by_id, last_complete, started)
+                                               positions, by_id, last_complete, started, t, es, model_out)
         weeks.append(week)
     return {"gameweeks": gws, "weeks": weeks, "summary": summarise(weeks)}
 
 
-def _transfer_week(inp, g, s, model, fx_g, els, proj_next, prices_for, positions, by_id, last_complete, started):
+def _transfer_week(inp, g, s, model, fx_g, els, proj_next, prices_for, positions, by_id, last_complete, started,
+                   t=None, es=None, model_out=None):
     squad, bank = squad_going_into(inp.picks, g)
     if not squad or bank is None:
         return None
@@ -318,7 +331,7 @@ def _transfer_week(inp, g, s, model, fx_g, els, proj_next, prices_for, positions
     proj = project_all(els, fx_g, horizon, s, model)
 
     # Prices as at g: for the squad and for the players the search would consider buying
-    pool_ids = set(squad)
+    pool_ids = set(squad) | (t.backed(es) if t else set())
     for pos in ("GKP", "DEF", "MID", "FWD"):
         ids = [e["id"] for e in els if positions[e["id"]] == pos and e["id"] not in squad]
         pool_ids |= set(sorted(ids, key=lambda i: -proj[i]["horizon_value"])[:s.candidates_per_position])
@@ -332,8 +345,20 @@ def _transfer_week(inp, g, s, model, fx_g, els, proj_next, prices_for, positions
     bought = purchase_prices(squad, {i: els_priced[i] for i in squad}, earlier, fh)
     sells = {i: selling_price(bought[i], els_priced[i]["now_cost"]) for i in squad}
     ft = estimate_free_transfers(inp.history, started, g)
-    search = Search(squad, bank, sells, els_priced, proj, horizon, s)
+    search = Search(squad, bank, sells, els_priced, proj, horizon, s,
+                    elite={pid: t.backing(pid) for pid in els_priced} if t else {},
+                    elite_backed=t.backed(es) & set(els_priced) if t else set())
     adv = advise(search, ft)
+    if model_out is not None and window:
+        ranks, alts = {}, {}
+        for pos in ("GKP", "DEF", "MID", "FWD"):
+            ids = sorted((e["id"] for e in els if positions[e["id"]] == pos and e["minutes"] > 0),
+                         key=lambda i: -proj[i]["horizon_value"])
+            ranks.update({i: n for n, i in enumerate(ids, 1)})
+            alts[{"GKP": 1, "DEF": 2, "MID": 3, "FWD": 4}[pos]] = [
+                (els_priced[i]["now_cost"], sum(actual_points(inp.live[w]).get(i, 0) for w in window))
+                for i in ids[:s.candidates_per_position] if i in els_priced]
+        model_out[g] = {"ranks": ranks, "alts": alts}
     chosen = adv["options"][adv["choice"]]
 
     def realised(moves_in: list[int], moves_out: list[int]) -> int:
@@ -347,6 +372,7 @@ def _transfer_week(inp, g, s, model, fx_g, els, proj_next, prices_for, positions
     name = lambda i: by_id[i]["web_name"] if i in by_id else str(i)
     return {
         "free_transfers": ft, "window": window,
+        "elites": t.n if t else 0,
         "ours": {"moves": [f"{name(m.out)} -> {name(m.into)}" for m in chosen.moves], "hit": chosen.hit,
                  "net": ours, "projected_gain": round(chosen.gain, 1)},
         "yours": {"moves": [f"{name(t['element_out'])} -> {name(t['element_in'])}" for t in yours_rows],

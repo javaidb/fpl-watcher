@@ -57,7 +57,9 @@ def gameweek_message(snap: dict) -> dict:
         option = _chosen(sg)
         if option:
             hit = f", -{option['hit']:g} hit" if option["hit"] else ""
-            lines.append(f"Transfers: {sg['verdict']} ({ft}, +{option['gain']:g} pts{hit})")
+            parts = (f": points {option['points']:+.1f}, money {option['money']:+.1f}"
+                     + (f", elites {option['elite']:+.1f}" if option.get("elite") else "")) if "points" in option else " pts"
+            lines.append(f"Transfers: {sg['verdict']} ({ft}, +{option['gain']:g}{parts}{hit})")
             for mv in option["moves"]:
                 o, i = mv["out"], mv["in"]
                 out_names.add(o["name"])
@@ -70,7 +72,12 @@ def gameweek_message(snap: dict) -> dict:
             if best and best["moves"]:
                 mv = best["moves"][0]
                 lines.append(f"  Best single: {mv['out']['name']} → {mv['in']['name']} (+{best['gain']:g})")
+        if sg.get("why"):
+            lines.append(f"  Why: {sg['why']}")
 
+        kp = sg.get("keepers") or {}
+        if kp.get("rotating"):
+            lines.append("Keepers rotate: " + ", ".join(f"GW{g} {k}" for g, k in kp["by_gw"].items()))
         lu = sg["lineup"]
         cap, vice = lu.get("captain"), lu.get("vice")
         if cap:

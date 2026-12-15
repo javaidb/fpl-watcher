@@ -2,10 +2,20 @@
 
 Prices are in tenths of a million, as the API gives them.
 
-A squad's worth is lineup.squad_value (best XI each GW over the horizon, discounted). For n
-transfers the score is
+A squad's worth has three parts:
+    points  lineup.squad_value: the best XI each GW over the horizon, discounted, one keeper
+            unless rotating two genuinely pays, the bench barely counted
+    money   money_value x £m left in the bank (it pays for a later upgrade)
+    elites  elite_weight x the squad's elite backing (owned by the elite managers, and bought by
+            them lately); 0 without elites configured
+A transfer's gain is the change in all three. For n transfers the score is
     gain(n) - hit_cost x max(0, n - FT) + ft_value x (free transfers carried to next week)
-and the n with the best score wins; n = 0 means roll.
+and the n with the best score wins, n = 0 being roll. Each transfer must raise the score by at least
+min_transfer_gain over one fewer, i.e. beat its own cost (a hit, or the free transfer it uses up)
+by a clear margin: a near-tie means keep the transfer.
+
+Buys are searched among each position's best projected players, best points per £, cheapest
+(bench fodder: money saved there buys points elsewhere) and the elite-backed.
 """
 from __future__ import annotations
 
@@ -58,12 +68,16 @@ class Move:
 @dataclass
 class Option:
     moves: list[Move]
-    value: float              # squad value after the moves
+    value: float              # squad worth after the moves (points + money + elites)
     bank: int                 # left in the bank, tenths
+    points: float = 0.0       # the parts of value
+    money: float = 0.0
+    elite: float = 0.0
     gain: float = 0.0
     hit: float = 0.0
     score: float = 0.0
     next_ft: int | None = None
+    marginal: float = 0.0     # what the last transfer added on its own
 
 
 @dataclass
@@ -75,6 +89,8 @@ class Search:
     proj: dict[int, dict]
     gws: list[int]
     s: SuggestSettings
+    elite: dict[int, float] = field(default_factory=dict)        # player -> elite backing, 0..~1.5
+    elite_backed: set[int] = field(default_factory=set)          # always considered as buys
     positions: dict[int, str] = field(init=False)
     candidates: dict[str, list[int]] = field(init=False)
 
@@ -92,12 +108,29 @@ class Search:
             if el.get("status", "a") not in ("a", "d"):
                 continue
             pool.setdefault(pos, []).append(pid)
-        n = self.s.candidates_per_position
-        self.candidates = {pos: sorted(ids, key=lambda i: -self.proj[i]["horizon_value"])[:n]
-                           for pos, ids in pool.items()}
+        s = self.s
+        hv = lambda i: self.proj[i]["horizon_value"]
+        cost = lambda i: self.elements[i]["now_cost"]
+        self.candidates = {}
+        for pos, ids in pool.items():
+            chosen = sorted(ids, key=lambda i: -hv(i))[:s.candidates_per_position]
+            chosen += sorted(ids, key=lambda i: -hv(i) / max(cost(i), 1))[:s.value_candidates]
+            chosen += sorted(ids, key=lambda i: (cost(i), -hv(i)))[:s.cheap_candidates]
+            chosen += [i for i in ids if i in self.elite_backed]
+            self.candidates[pos] = list(dict.fromkeys(chosen))
 
-    def value(self, squad: list[int]) -> float:
-        return squad_value(squad, self.positions, self.proj, self.gws, self.s.decay, self.s.bench_weight)
+    def parts(self, squad: list[int], bank: int) -> tuple[float, float, float]:
+        s = self.s
+        points = squad_value(squad, self.positions, self.proj, self.gws, s.decay, s.bench_weight,
+                             s.keeper_rotation_margin, s.keeper_bench_weight)
+        return points, s.money_value * bank / 10, s.elite_weight * sum(self.elite.get(p, 0.0) for p in squad)
+
+    def value(self, squad: list[int], bank: int | None = None) -> float:
+        return sum(self.parts(squad, self.bank if bank is None else bank))
+
+    def option(self, moves: list[Move], squad: list[int], bank: int) -> Option:
+        pts, money, elite = self.parts(squad, bank)
+        return Option(moves, pts + money + elite, bank, pts, money, elite)
 
     def _clubs_ok(self, squad: list[int], moves: list[Move]) -> bool:
         """Only the clubs of players coming in are checked: a squad is never blocked by a
@@ -128,7 +161,7 @@ class Search:
                 moves = [Move(out, cand)]
                 res = self.apply(squad, bank, moves)
                 if res:
-                    found.append(Option(moves, self.value(res[0]), res[1]))
+                    found.append(self.option(moves, *res))
         found.sort(key=lambda o: -o.value)
         return found[:top]
 
@@ -145,16 +178,17 @@ class Search:
                     res = self.apply(squad, bank, moves)
                     if not res:
                         continue
-                    v = self.value(res[0])
+                    v = self.value(res[0], res[1])
                     if best is None or v > best.value:
                         best = Option(moves, v, res[1])
-        return best
+        return best and self.option(best.moves, *self.apply(squad, bank, best.moves))
 
 
 def advise(search: Search, free_transfers: int | None) -> dict:
     s = search.s
-    base = search.value(search.squad)
-    options: dict[int, Option] = {0: Option([], base, search.bank)}
+    base_opt = search.option([], search.squad, search.bank)
+    base = base_opt.value
+    options: dict[int, Option] = {0: base_opt}
     singles = search.best_singles(search.squad, search.bank)
     if singles:
         options[1] = singles[0]
@@ -171,12 +205,15 @@ def advise(search: Search, free_transfers: int | None) -> dict:
         more = search.best_singles(res[0], res[1], frozen, top=1)
         if not more:
             break
-        options[n + 1] = Option(prev.moves + more[0].moves, more[0].value, more[0].bank)
+        options[n + 1] = Option(prev.moves + more[0].moves, more[0].value, more[0].bank,
+                                more[0].points, more[0].money, more[0].elite)
         n += 1
 
     for o in singles:
         o.gain = o.value - base
-    for k, o in options.items():
+    eligible = {0}
+    for k in sorted(options):
+        o = options[k]
         o.gain = o.value - base
         if free_transfers is None:            # first deadline not passed: unlimited
             o.hit, o.next_ft = 0.0, None
@@ -185,6 +222,12 @@ def advise(search: Search, free_transfers: int | None) -> dict:
             o.hit = s.hit_cost * max(0, k - free_transfers)
             o.next_ft = min(MAX_FREE_TRANSFERS, max(free_transfers - k, 0) + 1)
             o.score = o.gain - o.hit + s.ft_value * o.next_ft
-    choice = max(options, key=lambda k: (round(options[k].score, 6), -k))
-    return {"base_value": base, "options": options, "choice": choice,
+        if k:
+            prev = options.get(k - 1)
+            o.marginal = o.gain - prev.gain if prev else o.gain
+            bar = s.min_hit_gain if o.hit > prev.hit else s.min_transfer_gain
+            if k - 1 in eligible and o.score - prev.score >= bar:
+                eligible.add(k)
+    choice = max(eligible, key=lambda k: (round(options[k].score, 6), -k))
+    return {"base_value": base, "base": base_opt, "options": options, "choice": choice, "eligible": eligible,
             "alternatives": singles[1:], "free_transfers": free_transfers}

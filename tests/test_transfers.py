@@ -82,9 +82,13 @@ def test_roll_when_gain_small():
 
 
 def test_hit_only_when_worth_it():
-    big = [(100, 3, 8, 50, 10.0, None), (101, 4, 7, 50, 10.0, None)]
+    big = [(100, 3, 8, 50, 13.0, None), (101, 4, 7, 50, 13.0, None)]    # 2nd adds +9: +5 after the hit
     _, adv = run(*world(extra=big), bank=0, ft=1)
     assert adv["choice"] == 2 and adv["options"][2].hit == 4
+
+    mid = [(100, 3, 8, 50, 10.0, None), (101, 4, 7, 50, 10.0, None)]    # 2nd adds +6: +2, short of the +4 bar
+    _, adv = run(*world(extra=mid), bank=0, ft=1)
+    assert adv["choice"] == 1
 
     small = [(100, 3, 8, 50, 7.0, None), (101, 4, 7, 50, 7.0, None)]
     _, adv = run(*world(extra=small), bank=0, ft=1)

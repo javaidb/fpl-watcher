@@ -10,7 +10,7 @@ import logging
 
 from . import elites as elite_view
 from .config import EliteSettings, SuggestSettings
-from .lineup import best_xi
+from .lineup import best_xi, keeper_plan
 from .projection import POSITIONS, project_all
 from .teams import TeamModel
 from .transfers import Search, advise, purchase_prices, selling_price
@@ -20,6 +20,27 @@ log = logging.getLogger(__name__)
 
 def _m(tenths: int | float) -> float:
     return round(tenths / 10, 1)
+
+
+def reason(adv: dict, s: SuggestSettings, choice: int) -> str:
+    """Why this many transfers and not one more."""
+    opts = adv["options"]
+    cur, nxt = opts[choice], opts.get(choice + 1)
+    which = "a first" if choice == 0 else "another"
+    if nxt is None:
+        why = (f"{s.max_transfers} is the most it searches (max_transfers)" if choice >= s.max_transfers
+               else "no further transfer fits the budget and club limits")
+    else:
+        cost = ("a -%g hit" % (nxt.hit - cur.hit)) if nxt.hit > cur.hit else (
+            f"the free transfer it uses, worth {s.ft_value:g}" if (cur.next_ft or 0) > (nxt.next_ft or 0)
+            else "nothing")
+        bar = s.min_hit_gain if nxt.hit > cur.hit else s.min_transfer_gain
+        why = (f"{which} transfer adds {nxt.marginal:+.1f} against {cost}: "
+               f"{nxt.score - cur.score:+.1f} net, short of the +{bar:g} "
+               + ("a hit must clear" if nxt.hit > cur.hit else "a transfer must clear"))
+    if choice:
+        return f"+{cur.gain:.1f} in all; {why}"
+    return why
 
 
 def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None = None,
@@ -43,7 +64,10 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
     if bank is None:
         bank = round(snap["manager"]["bank"] * 10)
 
-    search = Search(squad, bank, sells, elements, proj, gws, s)
+    t = elite_view.tally(raw, elites or EliteSettings(), next_gw, elements)
+    search = Search(squad, bank, sells, elements, proj, gws, s,
+                    elite={pid: t.backing(pid) for pid in elements} if t else {},
+                    elite_backed=t.backed(elites or EliteSettings()) if t else set())
     ft = snap["manager"]["free_transfers"]
     adv = advise(search, ft)
 
@@ -53,19 +77,28 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
                 "position": POSITIONS.get(el["element_type"]),
                 "next_gw": proj[pid]["by_gw"].get(next_gw, 0.0), "horizon": proj[pid]["horizon_value"]}
 
+    base = adv["base"]
+
     def option(n: int, o) -> dict:
         return {
             "transfers": n,
             "moves": [{"out": {**player(m.out), "sell": _m(sells.get(m.out, elements[m.out]["now_cost"]))},
                        "in": {**player(m.into), "cost": _m(elements[m.into]["now_cost"])}} for m in o.moves],
             "gain": round(o.gain, 1), "hit": o.hit, "net": round(o.gain - o.hit, 1),
+            # the gain in parts: projected points, money left in the bank, elite backing
+            "points": round(o.points - base.points, 1), "money": round(o.money - base.money, 1),
+            "elite": round(o.elite - base.elite, 1), "marginal": round(o.marginal, 1),
             "bank_after": _m(o.bank), "next_ft": o.next_ft, "score": round(o.score, 2),
+            "eligible": n in adv["eligible"],
         }
 
     choice = adv["choice"]
     chosen = adv["options"][choice]
     new_squad, new_bank = search.apply(squad, bank, chosen.moves)
-    xi = best_xi([(pid, search.positions[pid], proj[pid]["by_gw"].get(next_gw, 0.0)) for pid in new_squad])
+    plan = keeper_plan(new_squad, search.positions, proj, gws, s.decay, s.keeper_rotation_margin)
+    bonus = {pid: s.elite_captain_weight * t.captaincy(pid) for pid in new_squad} if t else None
+    xi = best_xi([(pid, search.positions[pid], proj[pid]["by_gw"].get(next_gw, 0.0)) for pid in new_squad],
+                 plan.by_gw.get(next_gw), bonus)
 
     if choice == 0:
         verdict = "Roll the transfer" + (f" (you'll have {chosen.next_ft} next week)" if chosen.next_ft else "")
@@ -73,6 +106,7 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
         verdict = f"Make {choice} transfer{'s' if choice > 1 else ''}"
         if chosen.hit:
             verdict += f" (-{chosen.hit:g} hit)"
+    why = reason(adv, s, choice)
 
     # Rival notes: who owns the players in play (nothing is filtered by this)
     rivals = {rid: {"name": r["entry"].get("name") or str(rid),
@@ -91,10 +125,15 @@ def suggest(raw: dict, snap: dict, s: SuggestSettings, model: TeamModel | None =
             notes.append(ownership(xi.captain, "captain"))
 
     current_captain = next((p["element"] for p in picks if p.get("is_captain")), None)
-    elite = elite_view.analyse(raw, elites or EliteSettings(), search, squad, bank, new_squad, new_bank,
-                               chosen.moves, xi.captain, next_gw, player) if raw.get("elites") else None
+    elite = elite_view.analyse(t, elites or EliteSettings(), search, new_squad, new_bank, chosen.moves,
+                               xi.captain, player) if t else None
+    keepers = {"rotating": plan.rotating, "rotation_gain": plan.rotation_gain,
+               "keeper": elements[plan.keeper]["web_name"] if plan.keeper else None,
+               "by_gw": {str(g): elements[k]["web_name"] for g, k in plan.by_gw.items()}}
     return {
         "verdict": verdict,
+        "why": why,
+        "keepers": keepers,
         "free_transfers": ft,
         "choice": choice,
         "options": [option(n, o) for n, o in sorted(adv["options"].items()) if n > 0],

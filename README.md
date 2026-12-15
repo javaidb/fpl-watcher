@@ -85,18 +85,50 @@ from your squads scored 28 vs 20 points (fdr) and 17 vs 11 (ratings), and the XI
 (top 20 projected scored 4.64 vs 3.99 a week), but the backtest uses today's FDR values, which FPL
 revises as the season goes, so FDR there has partly seen the results it is predicting.
 
-**Lineup** (`lineup.py`): the best legal XI each GW (1 GK, 3–5 DEF, 2–5 MID, 1–3 FWD). The captain is
-the top projection and the vice the second. Bench: spare keeper, then outfielders best first.
+**Lineup** (`lineup.py`): the best legal XI each GW (1 GK, 3–5 DEF, 2–5 MID, 1–3 FWD). Bench:
+spare keeper, then outfielders best first. **Captain**: the top projection, plus up to 3 points for
+the elites' choice (`elite_captain_weight`). A player gets the full 3 when all of them captained him
+at the last deadline and all own him: half for the captaincy, half for the ownership. Vice: the
+next by the same measure. **One keeper** starts every week of the horizon (the one with more points
+over it). Two keepers rotate only when that beats the single keeper by 2+ points
+(`keeper_rotation_margin`). Otherwise taking the better of two noisy projections each week makes a
+second playing keeper look worth buying.
 
-**Transfers** (`transfers.py`): a squad's worth is its best XI's points over the horizon (GW i counts
-0.85^i). Moves are searched among the top 15 per position, within budget (real **selling prices**:
-your purchase price from the transfer history, keeping half of any rise) and 3 per club. 1 and 2
-transfers are searched exhaustively, 3 greedily. The option chosen maximises
+**Transfers** (`transfers.py`): every option, from rolling to 3 transfers, gets one score:
 
-    gain − 4 × transfers beyond your free ones + 1.5 × free transfers carried to next week
+    points gained   the best XI's points over the horizon (GW i counts 0.85^i); bench outfielders
+                    count 20%, the backup keeper 2% (the elites' is a £4.0m non-player)
+  + money           0.4 points per £1m left in the bank: it pays for a later upgrade
+  + elite backing   6 points for a player all the elite managers own (and more if they're buying,
+                    less if selling), scaled by how many do; 0 without elites
+  − 4 per transfer beyond your free ones
+  + 2.5 per free transfer carried to next week
 
-so it rolls when the gain is small, uses transfers that would otherwise be wasted at 5, and takes a
-−4 only when it clearly pays.
+The best score wins, but **each transfer must raise it by at least 1** over one fewer
+(`min_transfer_gain`). A transfer that costs a hit must raise it by 4 after the hit
+(`min_hit_gain`). So a move has to beat what it costs by a clear margin, and a near-tie means
+roll. The summary says why it stopped where it did, for example *another transfer adds +2.7
+against the free transfer it uses, worth 2.5: +0.2 net, short of the +1*. It also shows each
+option's score in parts. Nothing has to use the whole budget or every free transfer.
+
+Buys searched: each position's 15 best projected, its 5 best points per £, its 3 cheapest and
+every elite-backed player. They must fit the budget (real **selling prices**: your purchase price
+from the transfer history, keeping half of any rise) and 3 per club. 1 and 2 transfers are searched
+exhaustively, 3 greedily.
+
+**Tuned to the elites** (`fpl-watcher elite-study`, GW2–15, each week's advice replayed with the
+elite signal as it stood at that deadline):
+
+| setting | tried | transfers' net | chosen |
+|---|---|---|---|
+| `elite_weight` | 0 / 3 / 6 / 10 | +79 / +115 / +157 / +172 | 6 (with the bench below, 6 beat 10) |
+| `bench_weight` | 0.02 / 0.1 / 0.2 / 0.3 | +115 / +146 / +192 / +183 | 0.2: the elites keep a bench that plays |
+| `elite_captain_weight` | 0 / 1.5 / 2–4 | captain 63 / 61 / 76 points | 3 |
+| `min_hit_gain` | 1 / 4 / 8 | +128 / +115 / +104 | 4: fewer hits, like the elites |
+
+Together they give +206 against +115 before. The sample is 13 weeks, and the backtest credits a
+bought player's points even on weeks he'd sit on the bench, so read these as directions, not exact
+values. The backtest can't credit what money in the bank later buys: `money_value` is a judgement.
 
 **Rival notes**: for each player suggested in, and for the captain, which of your rivals own them
 and which don't. Nothing is filtered by it.
@@ -111,10 +143,11 @@ at the last deadline, and their transfers (3–4 requests each, about 30 s for 1
   only you have.
 - **Shows what they're doing**: net buys and sales over the last 3 gameweeks (`recent_gws`; a player
   bought and sold again cancels, Free Hit weeks don't count).
+- **Leans the transfer score** toward players they own and are buying (`elite_weight`), and the
+  captain toward their choice (`elite_captain_weight`).
 - **Suggests their picks you don't have**: owned by 3+ of them (`min_owners`) or net-bought by 2+
   (`min_net_buys`), up to 6. Each gets the best single swap from your squad after the planned
-  transfers, scored by your own projections over the horizon: `+0.9 (your model agrees)` or `-1.4`.
-  It never changes the plan.
+  transfers, scored like any transfer (points, money, elite backing).
 
 Their transfers for the coming deadline aren't public until it passes, so "buying" means the
 weeks before. In the summary it is the *Elite managers* section; on the phone, one line in the
@@ -147,6 +180,30 @@ saves `data/backtest/gwAA-gwBB.json` and prints a summary.
 Not known for past deadlines, so left out rather than guessed: injury news, chance of playing and
 FPL's `ep_next`. FDR is today's, and players count for their current club. The first run looks up
 the price history of about 200 players (a few minutes at 1 request a second); it is cached after.
+
+## Elite study
+
+`fpl-watcher elite-study` backfills the elite managers' whole season: their history, their
+transfers and their picks for every past gameweek. That is about 17 requests a manager the first
+time. Past picks are cached for good, so later runs need about 2. It then analyses how they use
+transfers, with you alongside, and saves the study to `data/backtest/<season>-elites.json`:
+
+- **Activity:** transfers a week, weeks rolled, hits, and how many free transfers they held when
+  they moved (do they bank?). Also which chips they played and when.
+- **Outcomes:** each normal-week transfer's in-player minus out-player actual points over that GW
+  and the next 2, and the share that gained. Wildcard and Free Hit weeks are left out.
+- **Timing:** how many hours before the deadline they move.
+- **Squad:** money in the bank, bench points (Bench Boost weeks left out), and what the bench and
+  the backup keeper cost.
+- **Captaincy:** their captain's points against the best in their XI.
+- **Against our model:** where their buys ranked in our projection at the time, rebuilt as the
+  backtest does. Also how each buy did against our top pick at the same position costing no more
+  (+£0.5m).
+- **Backtest with their signal:** your transfer advice replayed twice, without the elite signal and
+  with it as it stood at each deadline. Only their squads, captains and transfers before that
+  deadline count. The weeks where the advice differs are listed, with what each version returned.
+
+It replays the backtest twice, so the first run takes a few minutes.
 
 ## Files
 
@@ -185,6 +242,8 @@ fpl-watcher -v compile              # with debug logging
 fpl-watcher digest                  # the phone messages, from the snapshot if fresh (--refresh to compile)
 fpl-watcher run                     # the timer's job (see On the Pi); --now 2026-12-18T12:00Z to try a time
 fpl-watcher status                  # what was sent for which gameweek, and the outbox
+fpl-watcher backtest                # replay past deadlines (see Backtest)
+fpl-watcher elite-study             # the elite managers' season and transfer habits (see Elite study)
 python -m pytest -q
 ```
 
@@ -299,7 +358,7 @@ Run these one at a time. Assumes the Pi from dashpi-ops (Python 3.11+).
 
 ```
 fpl_watcher/
-  cli.py       fpl-watcher compile | show | backtest | run | digest | pending | ack | status
+  cli.py       fpl-watcher compile | show | backtest | elite-study | run | digest | pending | ack | status
   config.py    config.yaml and the personal me.yaml
   api.py       public FPL API: rate limit, retries, on-disk cache
   compile.py   fetch (gather) and build the snapshot (build_snapshot, no network)
@@ -313,7 +372,8 @@ fpl_watcher/
   digest.py    snapshot -> phone messages; what changed in the advice
   runner.py    the compile pipeline, and `run`: what to do given the next deadline
   outbox.py    messages waiting for dashpi-ops, with acks and retries
-  backtest.py  replays past deadlines and scores the advice
+  backtest.py  replays past deadlines and scores the advice (optionally with the elite signal)
+  elite_history.py  the elite managers' backfilled season: transfer habits, outcomes, timing
 deploy/        fpl-watcher.service + .timer (hourly)
 tests/         fake FPL data in conftest.py; no real names or ids
 ```

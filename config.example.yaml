@@ -41,11 +41,22 @@ suggest:                                 # transfer, lineup and captain advice (
   away: 0.95
   recovery_per_gw: 0.25                  # an injured player's chance rises this much per GW after the next
   decay: 0.85                            # GW i of the horizon counts decay^i
-  bench_weight: 0.1                      # bench points' share of a squad's value
+  bench_weight: 0.2                      # bench points count a fifth: a bench that plays, like the elites
+  keeper_bench_weight: 0.02              # ... but the backup keeper's barely: a £4.0m non-player is fine
+  keeper_rotation_margin: 2              # two keepers rotate only if that beats one keeper by 2+ points
+  # Every transfer option is scored: points gained + money left in the bank + elite backing
+  #   - hits + free transfers kept for next week. Each transfer must raise that by min_transfer_gain.
   hit_cost: 4
-  ft_value: 1.5                          # a free transfer carried to next week, in points
+  ft_value: 2.5                          # a free transfer carried to next week, in points
+  money_value: 0.4                       # points per £1m left in the bank (it pays for a later upgrade)
+  elite_weight: 6                        # points for a player all the elite managers own (elites: below)
+  elite_captain_weight: 3                # captain: points added for one they all captained last week and own
+  min_transfer_gain: 1                   # each transfer must beat its own cost by this much
+  min_hit_gain: 4                        # ... and each one that costs a hit, this much after the hit
   max_transfers: 3                       # 1 and 2 searched exhaustively, more greedily
-  candidates_per_position: 15            # best players per position considered as buys
+  candidates_per_position: 15            # buys considered: the best projected per position ...
+  value_candidates: 5                    # ... the best points per £ ...
+  cheap_candidates: 3                    # ... the cheapest (bench fodder), and every elite-backed player
   min_chance_in: 50                      # never suggest buying a player below this chance
 
 teams:                                   # the team strength model (form, ratings, match odds)

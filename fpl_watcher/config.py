@@ -46,11 +46,26 @@ class SuggestSettings:
     away: float = 0.95
     recovery_per_gw: float = 0.25         # an injured player's chance rises this much per GW after the next
     decay: float = 0.85                   # GW i of the horizon counts decay^i
-    bench_weight: float = 0.1             # bench points' share in a squad's value
+    bench_weight: float = 0.2             # bench points' share in a squad's value: the elites keep a
+                                          # bench that plays (~10 pts a week), and it backtests better
+    keeper_bench_weight: float = 0.02     # the backup keeper's: he almost never plays, so the elites
+                                          # keep a £4.0m one who doesn't
+    keeper_rotation_margin: float = 2.0   # two keepers rotate only if that beats one keeper by this much
+    # Every transfer option is scored as
+    #   points gained + money_value x £m left in the bank + elite_weight x elite backing gained
+    #   - hits + ft_value x free transfers carried to next week
     hit_cost: float = 4.0
-    ft_value: float = 1.5                 # what a free transfer carried to next week is worth, in points
+    ft_value: float = 2.5                 # a free transfer carried to next week, in points
+    money_value: float = 0.4              # points per £1m in the bank (it pays for a later upgrade)
+    elite_weight: float = 6.0             # points for a player owned by all the elite managers (elites:)
+    min_transfer_gain: float = 1.0        # each free transfer must add at least this much on its own
+    min_hit_gain: float = 4.0             # ... and each one that costs a hit this much, after the hit
+    elite_captain_weight: float = 3.0     # captain choice: points added for a player all the elites
+                                          # captained last week and own (see elites.Tally.captaincy)
     max_transfers: int = 3
-    candidates_per_position: int = 15
+    candidates_per_position: int = 15     # best projected players per position considered as buys
+    value_candidates: int = 5             # ... plus the best points per £ ...
+    cheap_candidates: int = 3             # ... plus the cheapest (bench fodder), and elite-backed players
     min_chance_in: int = 50               # don't suggest buying players below this chance next GW
 
 

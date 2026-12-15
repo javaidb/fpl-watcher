@@ -147,11 +147,18 @@ def render_suggestions(sg: dict) -> list[str]:
     if sg.get("skipped"):
         return [f"Suggestions: {sg['skipped']}"]
     out = ["== SUGGESTIONS ==", f"Transfers: {sg['verdict']}"]
+    if sg.get("why"):
+        out.append(f"  Why: {sg['why']}")
     for o in sg["options"]:
         tag = "  <- suggested" if o["transfers"] == sg["choice"] else ""
         hit = f", -{o['hit']:g} hit" if o["hit"] else ""
+        parts = ""
+        if "points" in o:
+            parts = (f" (points {o['points']:+.1f}, money {o['money']:+.1f}"
+                     + (f", elites {o['elite']:+.1f}" if o.get("elite") else "") + ")")
+        score = f", score {o['score']:.1f}" if "score" in o else ""
         out.append(f"  {o['transfers']} transfer{'s' if o['transfers'] > 1 else ''}: "
-                   f"+{o['gain']} pts over the horizon{hit}, bank after £{o['bank_after']:.1f}m{tag}")
+                   f"{o['gain']:+.1f}{parts}{hit}, bank after £{o['bank_after']:.1f}m{score}{tag}")
         for m in o["moves"]:
             out.append(f"    {_move(m)}")
     if sg["alternatives"]:
@@ -161,7 +168,15 @@ def render_suggestions(sg: dict) -> list[str]:
 
     lu = sg["lineup"]
     cap, vice = lu["captain"], lu["vice"]
+    kp = sg.get("keepers")
     out.append("")
+    if kp and kp.get("keeper"):
+        if kp["rotating"]:
+            weeks = ", ".join(f"GW{g} {k}" for g, k in kp["by_gw"].items())
+            out.append(f"Keepers rotate (+{kp['rotation_gain']:.1f} over one keeper): {weeks}")
+        else:
+            extra = f" (rotating would add only +{kp['rotation_gain']:.1f})" if kp["rotation_gain"] > 0 else ""
+            out.append(f"Keeper: {kp['keeper']} every week{extra}")
     out.append(f"GW{lu['gameweek']} lineup{' after those transfers' if sg['choice'] else ''} "
                f"(projected {lu['projected_points']} pts):")
     if cap:
@@ -223,7 +238,9 @@ def elite_lines(e: dict) -> dict[str, list[str]]:
             + ([f"sold by {x['sold']}"] if x["sold"] else [])
         if x["swap"]:
             sw = x["swap"]
-            verdict = f"for {sw['out']} {sw['gain']:+.1f}" + (" (your model agrees)" if sw["gain"] > 0 else "")
+            detail = f" (points {sw['points']:+.1f}, money {sw['money']:+.1f}, elites {sw['elite']:+.1f})" \
+                if "points" in sw else ""
+            verdict = f"for {sw['out']} {sw['gain']:+.1f}{detail}"
         else:
             verdict = x["blocked"]
         flag = f" ⚠ {x['flag']}" if x["flag"] else ""
@@ -240,7 +257,7 @@ def render_elites(e: dict) -> list[str]:
     head = f"== ELITE MANAGERS ({e['count']}" + (f"; transfers GW{w[0]}–{w[1]}" if w else "") + ") =="
     out = [head] + [f"  {x}" for x in parts["check"] + parts["selling"] + parts["trend"]]
     if parts["picks"]:
-        out.append("  Their picks you don't have (best swap over the horizon, by your projections):")
+        out.append("  Their picks you don't have (best swap, scored like any transfer):")
         out += [f"    {x}" for x in parts["picks"]]
     out.append("  Managers:")
     out += [f"    {x}" for x in parts["managers"]]

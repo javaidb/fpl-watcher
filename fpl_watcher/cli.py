@@ -100,6 +100,51 @@ def cmd_backtest(cfg, args) -> int:
     return 0
 
 
+def cmd_elite_study(cfg, args) -> int:
+    """Backfill the elite managers' season and analyse how they use transfers; replay the backtest
+    with and without their signal to see what elite_weight is worth."""
+    from . import backtest as bt
+    from . import elite_history as eh
+
+    if not cfg.elites.managers:
+        print("no elite managers in the config (elites: managers:)", file=sys.stderr)
+        return 1
+    profile = load_profile(cfg, args.profile)
+    client = make_client(cfg)
+    inp = bt.gather(client, profile.entry_id, refresh=args.refresh)
+    done = bt.complete_gws(inp.fixtures, inp.live)
+    if not done:
+        print("no completed gameweeks yet", file=sys.stderr)
+        return 1
+    records = eh.gather_history(client, cfg.elites.managers, done)
+    first = max(2, (inp.entry.get("started_event") or 1) + 1)
+    gws = [g for g in done if g >= first]
+    model: dict = {}
+    without = bt.replay(inp, gws, cfg.suggest, cfg.teams, client=client, model_out=model)
+    weighted = bt.replay(inp, gws, cfg.suggest, cfg.teams, client=client, elites=records, es=cfg.elites)
+    by_id = {e["id"]: e for e in inp.bootstrap["elements"]}
+    deadlines = {ev["id"]: dt.datetime.fromisoformat(ev["deadline_time"].replace("Z", "+00:00"))
+                 for ev in inp.bootstrap["events"]}
+    points = {g: bt.actual_points(inp.live[g]) for g in done}
+    you = eh.record_for(profile.entry_id, "you", inp.history, inp.transfers, inp.picks)
+    study = eh.analyse(records, you, points, done, by_id, deadlines,
+                       ranks={g: m["ranks"] for g, m in model.items()},
+                       best_alt={g: m["alts"] for g, m in model.items()})
+    study["advice"] = eh.advice_habits(weighted["weeks"])
+    study["backtest"] = {"without_elites": without["summary"].get("transfers"),
+                         "with_elites": weighted["summary"].get("transfers"),
+                         "elite_weight": cfg.suggest.elite_weight,
+                         "weeks": [{"gw": a["gw"], "without": (a.get("transfers") or {}).get("ours"),
+                                    "with": (b.get("transfers") or {}).get("ours")}
+                                   for a, b in zip(without["weeks"], weighted["weeks"])]}
+    log.info("elite study: %d requests", client.requests_made)
+    path = cfg.data_dir / "backtest" / f"{client.season}-elites.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(study, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    _print(json.dumps(study, indent=2, ensure_ascii=False, default=str) if args.json else eh.render(study))
+    return 0
+
+
 def cmd_run(cfg, args) -> int:
     profile = load_profile(cfg, args.profile)
     now = dt.datetime.fromisoformat(args.now) if args.now else None
@@ -213,6 +258,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--refresh", action="store_true")
     b.set_defaults(func=cmd_backtest)
 
+    es = sub.add_parser("elite-study", help="backfill the elite managers' season and analyse their transfers")
+    es.add_argument("--profile")
+    es.add_argument("--refresh", action="store_true", help="refetch bootstrap and fixtures")
+    es.add_argument("--json", action="store_true")
+    es.set_defaults(func=cmd_elite_study)
     r = sub.add_parser("run", help="the timer's job: summary before the deadline, alert if the advice changes")
     r.add_argument("--profile")
     r.add_argument("--json", action="store_true")
